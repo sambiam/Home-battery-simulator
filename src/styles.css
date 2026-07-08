@@ -1,0 +1,20 @@
+@import 'tailwindcss';
+
+/* Chart palette (validated categorical slots + chrome, light mode). */
+:root {
+  --series-1: #2a78d6;
+  --series-2: #1baf7a;
+  --series-3: #eda100;
+  --series-4: #008300;
+  --series-5: #4a3aa7;
+  --series-6: #e34948;
+  --series-7: #e87ba4;
+  --series-8: #eb6834;
+  --chart-grid: #e1e0d9;
+  --chart-axis: #c3c2b7;
+  --chart-muted: #898781;
+}
+
+body {
+  @apply bg-stone-100 text-stone-900 antialiased;
+}
