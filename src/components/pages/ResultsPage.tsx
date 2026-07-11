@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import ResultsSummary from '../ResultsSummary';
 import MonthlyComparisonChart from '../MonthlyComparisonChart';
 import DailyNetCostChart from '../DailyNetCostChart';
+import SimulationTimeline from '../SimulationTimeline';
+import type { SimulatedInterval } from '../../domain/schema';
 
 export default function ResultsPage() {
   const strategies = useAppStore((s) => s.strategies);
@@ -12,8 +14,11 @@ export default function ResultsPage() {
   const removeSimulation = useAppStore((s) => s.removeSimulation);
   const running = useAppStore((s) => s.runningStrategyIds);
   const activeRows = useAppStore((s) => s.activeRows);
+  const datasets = useAppStore((s) => s.datasets);
+  const getIntervals = useAppStore((s) => s.getIntervals);
 
   const [selectedSimId, setSelectedSimId] = useState<string | null>(null);
+  const [timelineIntervals, setTimelineIntervals] = useState<SimulatedInterval[]>([]);
 
   /** Latest run per strategy — the working set for charts. */
   const latestPerStrategy = useMemo(() => {
@@ -26,6 +31,24 @@ export default function ResultsPage() {
   }, [simulations]);
 
   const selected = simulations.find((s) => s.simulationId === selectedSimId) ?? latestPerStrategy[0] ?? null;
+
+  const selectedDatasetMeta = selected
+    ? datasets.find((d) => d.id === selected.datasetRef.id && d.version === selected.datasetRef.version)
+    : null;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (selected) {
+      void getIntervals(selected.simulationId).then((iv) => {
+        if (!cancelled) setTimelineIntervals(iv ?? []);
+      });
+    } else {
+      setTimelineIntervals([]);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [selected, getIntervals]);
 
   return (
     <div className="space-y-6">
@@ -93,6 +116,21 @@ export default function ResultsPage() {
             ))}
           </ul>
           {selected && <ResultsSummary result={selected} />}
+
+          {selected && timelineIntervals.length > 0 && (
+            <div className="mt-6 border-t border-stone-200 pt-4">
+              <h4 className="mb-2 text-sm font-semibold">
+                Timeline explorer — {selected.strategySnapshot.name}
+              </h4>
+              <SimulationTimeline
+                intervals={timelineIntervals}
+                firstDate={selectedDatasetMeta?.firstDate ?? timelineIntervals[0]!.date}
+                lastDate={
+                  selectedDatasetMeta?.lastDate ?? timelineIntervals[timelineIntervals.length - 1]!.date
+                }
+              />
+            </div>
+          )}
         </section>
       )}
 

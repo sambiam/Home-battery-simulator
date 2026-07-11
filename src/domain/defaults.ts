@@ -37,22 +37,17 @@ export const DEFAULT_FIXED_TARIFF: FixedTariff = {
 };
 
 export const DEFAULT_TOU_TARIFF: TimeOfUseTariff = {
-  ...meta('tariff_tou_example', 'Time-of-use example', 'Peak / off-peak / solar-sponge style plan.'),
+  ...meta(
+    'tariff_tou_example',
+    'Time-of-use example',
+    'Peak / off-peak / solar-sponge import, with an independent export schedule (many retailers price feed-in on a different clock).',
+  ),
   kind: 'timeOfUse',
   dailySupplyCharge: 1.2,
   defaultImportRate: 0.35,
   defaultExportRate: 0.04,
-  brackets: [
-    {
-      id: 'peak',
-      name: 'Peak',
-      startTime: '15:00',
-      endTime: '01:00',
-      days: 'all',
-      months: [],
-      importRate: 0.55,
-      exportRate: null,
-    },
+  importBrackets: [
+    { id: 'peak', name: 'Peak', startTime: '15:00', endTime: '01:00', days: 'all', months: [], rate: 0.55 },
     {
       id: 'solar-sponge',
       name: 'Solar sponge',
@@ -60,18 +55,28 @@ export const DEFAULT_TOU_TARIFF: TimeOfUseTariff = {
       endTime: '15:00',
       days: 'all',
       months: [],
-      importRate: 0.18,
-      exportRate: null,
+      rate: 0.18,
     },
+    { id: 'off-peak', name: 'Off-peak', startTime: '01:00', endTime: '10:00', days: 'all', months: [], rate: 0.3 },
+  ],
+  exportBrackets: [
     {
-      id: 'off-peak',
-      name: 'Off-peak',
-      startTime: '01:00',
-      endTime: '10:00',
+      id: 'export-evening',
+      name: 'Evening export premium',
+      startTime: '16:00',
+      endTime: '21:00',
       days: 'all',
       months: [],
-      importRate: 0.3,
-      exportRate: null,
+      rate: 0.1,
+    },
+    {
+      id: 'export-solar-sponge',
+      name: 'Midday export (oversupply)',
+      startTime: '11:00',
+      endTime: '15:00',
+      days: 'all',
+      months: [],
+      rate: 0,
     },
   ],
 };

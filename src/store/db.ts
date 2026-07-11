@@ -32,6 +32,14 @@ export interface SimulationIntervalsRecord {
   intervals: SimulatedInterval[];
 }
 
+/** A persisted upload's raw CSV content, kept so its entities stay selectable across reloads. */
+export interface UploadBatchRecord {
+  batchId: string;
+  label: string;
+  createdAt: string;
+  files: { name: string; content: string }[];
+}
+
 export class AppDatabase extends Dexie {
   datasets!: Table<DatasetMeta, [string, number]>;
   datasetRows!: Table<DatasetRowsRecord, string>;
@@ -39,6 +47,7 @@ export class AppDatabase extends Dexie {
   strategies!: Table<Strategy, [string, number]>;
   simulations!: Table<SimulationResult, string>;
   simulationIntervals!: Table<SimulationIntervalsRecord, string>;
+  uploadBatches!: Table<UploadBatchRecord, string>;
 
   constructor() {
     super('home-battery-simulator');
@@ -49,6 +58,15 @@ export class AppDatabase extends Dexie {
       strategies: '[id+version], id, createdAt',
       simulations: 'simulationId, runAt',
       simulationIntervals: 'simulationId',
+    });
+    this.version(2).stores({
+      datasets: '[id+version], id, createdAt',
+      datasetRows: 'key',
+      tariffs: '[id+version], id, createdAt',
+      strategies: '[id+version], id, createdAt',
+      simulations: 'simulationId, runAt',
+      simulationIntervals: 'simulationId',
+      uploadBatches: 'batchId, createdAt',
     });
   }
 }
@@ -150,4 +168,16 @@ export async function deleteDataset(ref: VersionRef): Promise<void> {
     await db.datasets.delete([ref.id, ref.version]);
     await db.datasetRows.delete(versionKey(ref));
   });
+}
+
+export async function saveUploadBatch(record: UploadBatchRecord): Promise<void> {
+  await db.uploadBatches.put(record);
+}
+
+export async function listUploadBatches(): Promise<UploadBatchRecord[]> {
+  return db.uploadBatches.orderBy('createdAt').toArray();
+}
+
+export async function deleteUploadBatch(batchId: string): Promise<void> {
+  await db.uploadBatches.delete(batchId);
 }

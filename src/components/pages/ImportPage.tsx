@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import FileUpload from '../FileUpload';
 import EntityMapper from '../EntityMapper';
+import DataSourceChooser from '../DataSourceChooser';
 import WarningList from '../WarningList';
 import { useAppStore } from '../../store/appStore';
 import { versionKey } from '../../domain/schema';
@@ -10,14 +12,41 @@ export default function ImportPage() {
   const activeRef = useAppStore((s) => s.activeDatasetRef);
   const selectDataset = useAppStore((s) => s.selectDataset);
   const removeDataset = useAppStore((s) => s.removeDataset);
+  const entityBatches = useAppStore((s) => s.entityBatches);
+  const ensureEntityBatchesLoaded = useAppStore((s) => s.ensureEntityBatchesLoaded);
+  const removeUploadBatch = useAppStore((s) => s.removeUploadBatch);
+  const [wantsManualUpload, setWantsManualUpload] = useState(false);
+
+  useEffect(() => {
+    void ensureEntityBatchesLoaded();
+  }, [ensureEntityBatchesLoaded]);
+
+  const uploadedBatches = entityBatches.filter((b) => !b.isDefault);
 
   const activeMeta = datasets.find(
     (d) => activeRef && d.id === activeRef.id && d.version === activeRef.version,
   );
 
+  const isFirstRun = datasets.length === 0;
+  const showChooser = !upload && isFirstRun && !wantsManualUpload;
+  const showFileUpload = !upload && (!isFirstRun || wantsManualUpload);
+
   return (
     <div className="space-y-8">
-      <FileUpload />
+      {showChooser && <DataSourceChooser onChooseUpload={() => setWantsManualUpload(true)} />}
+      {showFileUpload && (
+        <div className="space-y-2">
+          {isFirstRun && (
+            <button
+              onClick={() => setWantsManualUpload(false)}
+              className="text-sm text-stone-500 underline"
+            >
+              ‹ Back to data source options
+            </button>
+          )}
+          <FileUpload />
+        </div>
+      )}
       {upload && <EntityMapper />}
 
       {datasets.length > 0 && (
@@ -67,6 +96,43 @@ export default function ImportPage() {
               <WarningList warnings={activeMeta.warnings} />
             </div>
           )}
+        </section>
+      )}
+
+      {uploadedBatches.length > 0 && (
+        <section>
+          <h3 className="mb-2 text-lg font-semibold">Previously uploaded sensors</h3>
+          <p className="mb-2 text-sm text-stone-500">
+            Entities from these uploads (and the default sample data) stay selectable in the entity
+            mapping dropdowns for any future upload — no need to re-upload a file just to reuse one of
+            its sensors.
+          </p>
+          <ul className="space-y-2">
+            {uploadedBatches.map((b) => {
+              const isActiveUpload = upload?.batchId === b.batchId;
+              return (
+                <li
+                  key={b.batchId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-stone-200 px-4 py-2 text-sm"
+                >
+                  <div>
+                    <span className="font-medium">{b.label}</span>
+                    <span className="ml-2 text-xs text-stone-500">
+                      {b.entityIds.length} entities · {b.totalRows} rows
+                    </span>
+                  </div>
+                  {!isActiveUpload && (
+                    <button
+                      onClick={() => void removeUploadBatch(b.batchId)}
+                      className="rounded bg-red-100 px-3 py-1 text-xs text-red-700 hover:bg-red-200"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       )}
     </div>

@@ -23,7 +23,14 @@ function blankTariff(kind: TariffKind): Tariff {
     case 'fixed':
       return { ...meta, kind, importRate: 0.35, exportRate: 0.04 };
     case 'timeOfUse':
-      return { ...meta, kind, brackets: [], defaultImportRate: 0.35, defaultExportRate: 0.04 };
+      return {
+        ...meta,
+        kind,
+        importBrackets: [],
+        exportBrackets: [],
+        defaultImportRate: 0.35,
+        defaultExportRate: 0.04,
+      };
     case 'tiered':
       return {
         ...meta,
@@ -73,18 +80,22 @@ function NumberField({
 }
 
 function BracketEditor({
+  title,
   brackets,
   onChange,
+  defaultRate,
 }: {
+  title: string;
   brackets: TouBracket[];
   onChange(brackets: TouBracket[]): void;
+  defaultRate: number;
 }) {
   const update = (i: number, patch: Partial<TouBracket>) =>
     onChange(brackets.map((b, j) => (i === j ? { ...b, ...patch } : b)));
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <h4 className="text-sm font-semibold">Time brackets (first match wins)</h4>
+        <h4 className="text-sm font-semibold">{title}</h4>
         <button
           onClick={() =>
             onChange([
@@ -96,8 +107,7 @@ function BracketEditor({
                 endTime: '22:00',
                 days: 'all',
                 months: [],
-                importRate: 0.35,
-                exportRate: null,
+                rate: defaultRate,
               },
             ])
           }
@@ -160,25 +170,13 @@ function BracketEditor({
             />
           </label>
           <label>
-            Import $/kWh
+            Rate $/kWh
             <input
               type="number"
               step={0.01}
-              value={b.importRate}
-              onChange={(e) => update(i, { importRate: Number(e.target.value) })}
+              value={b.rate}
+              onChange={(e) => update(i, { rate: Number(e.target.value) })}
               className="block w-20 rounded border border-stone-300 px-1.5 py-1"
-            />
-          </label>
-          <label>
-            Export $/kWh (blank = default)
-            <input
-              type="number"
-              step={0.01}
-              value={b.exportRate ?? ''}
-              onChange={(e) =>
-                update(i, { exportRate: e.target.value === '' ? null : Number(e.target.value) })
-              }
-              className="block w-24 rounded border border-stone-300 px-1.5 py-1"
             />
           </label>
           <button
@@ -392,9 +390,28 @@ export default function TariffEditor() {
             )}
           </div>
 
-          {(draft.kind === 'timeOfUse' || (draft.kind === 'tiered' && draft.touMode !== 'standalone')) && (
+          {draft.kind === 'timeOfUse' && (
+            <>
+              <BracketEditor
+                title="Import time brackets (first match wins)"
+                brackets={draft.importBrackets}
+                defaultRate={draft.defaultImportRate}
+                onChange={(importBrackets) => patch({ importBrackets } as Partial<Tariff>)}
+              />
+              <BracketEditor
+                title="Export time brackets (first match wins, independent schedule)"
+                brackets={draft.exportBrackets}
+                defaultRate={draft.defaultExportRate}
+                onChange={(exportBrackets) => patch({ exportBrackets } as Partial<Tariff>)}
+              />
+            </>
+          )}
+
+          {draft.kind === 'tiered' && draft.touMode !== 'standalone' && (
             <BracketEditor
+              title="Time-of-use import brackets (sets the tier 1 base rate; export stays flat)"
               brackets={draft.brackets}
+              defaultRate={draft.tier1Rate}
               onChange={(brackets) => patch({ brackets } as Partial<Tariff>)}
             />
           )}

@@ -134,6 +134,22 @@ describe('buildIntervalRows', () => {
     expect(warnings.some((w) => w.code === 'no-mapped-data')).toBe(true);
   });
 
+  it('clamps negative house load / solar readings to zero (CT/inverter noise, not real negative power)', () => {
+    const csv =
+      'entity_id,state,last_changed\n' +
+      'sensor.load,-0.5,2025-06-01T00:00:00.000Z\n' + // sensor noise, not real negative consumption
+      'sensor.solar,-3.2,2025-06-01T00:00:00.000Z\n' + // sensor noise, not real negative generation
+      'sensor.solar,2.5,2025-06-01T00:30:00.000Z\n';
+    const parsed = parseHaHistoryCsv([csv]);
+    const mapping = emptyMapping();
+    mapping.assignments.houseLoadKw = 'sensor.load';
+    mapping.assignments.solarKw = 'sensor.solar';
+    const { rows } = buildIntervalRows(parsed, mapping, 'Australia/Adelaide');
+    expect(rows[0]!.houseLoadKw).toBe(0);
+    expect(rows[0]!.solarKw).toBe(0);
+    expect(rows[1]!.solarKw).toBeCloseTo(2.5, 6);
+  });
+
   it('derives grid flows from net power when no cumulative meters exist', () => {
     const csv =
       'entity_id,state,last_changed\n' +

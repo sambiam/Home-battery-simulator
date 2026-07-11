@@ -15,15 +15,19 @@ import type { SimulationRunOutput } from '../domain/simulationEngine';
 export interface ParseRequest {
   type: 'parse';
   requestId: number;
-  /** Identifies the parsed upload inside the worker for a later `build`. */
-  uploadId: string;
+  /** Identifies this batch inside the worker for later `build` requests. */
+  batchId: string;
   files: { name: string; content: string }[];
 }
 
 export interface BuildRequest {
   type: 'build';
   requestId: number;
-  uploadId: string;
+  /**
+   * Assignment values are qualified `batchId::entityId` keys, so the batches
+   * they resolve to can be a mix of any previously-parsed batches — not just
+   * the most recently parsed one.
+   */
   mapping: EntityMapping;
   timezone: string;
 }
@@ -44,12 +48,11 @@ export type WorkerRequest = ParseRequest | BuildRequest | SimulateRequest;
 export interface ParseResponse {
   type: 'parsed';
   requestId: number;
-  uploadId: string;
+  batchId: string;
   stats: EntityStats[];
   warnings: DataWarning[];
   totalRows: number;
   entityIds: string[];
-  suggestedMapping: EntityMapping;
 }
 
 export interface BuildResponse {

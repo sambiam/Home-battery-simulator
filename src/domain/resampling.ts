@@ -12,7 +12,7 @@
  */
 import type { DataWarning, EntityMapping, IntervalRow, StandardField } from './schema';
 import type { ParsedHistory, StatePoint } from './haHistoryParser';
-import { FIELD_DEF_BY_FIELD, FIELD_DEFS } from './entityMapping';
+import { FIELD_DEF_BY_FIELD, FIELD_DEFS, unitScaleFor } from './entityMapping';
 import {
   INTERVAL_HOURS,
   INTERVAL_MS,
@@ -272,12 +272,15 @@ export function buildIntervalRows(
       });
     }
 
+    const scale = unitScaleFor(def, mapping.unitOverrides?.[field]);
+    const scaledPts = scale === 1 ? pts : pts.map((p) => ({ ...p, value: p.value === null ? null : p.value * scale }));
+
     const values =
       def.resample === 'locf'
-        ? resampleLocf(pts, grid)
+        ? resampleLocf(scaledPts, grid)
         : def.resample === 'power'
-          ? resamplePower(pts, grid)
-          : resampleCumulative(pts, grid);
+          ? resamplePower(scaledPts, grid)
+          : resampleCumulative(scaledPts, grid);
     resampled.set(field, values);
   }
 
@@ -309,8 +312,16 @@ export function buildIntervalRows(
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
-    row.houseLoadKw = get('houseLoadKw', i);
-    row.solarKw = get('solarKw', i);
+    // House load and solar generation are physically one-directional; small
+    // negative readings are CT/inverter noise (common on real HA installs),
+    // not genuine negative consumption/production. Clamping here — once, at
+    // the source — keeps net-load and battery-charging math from treating
+    // that noise as phantom load that blocks solar from ever charging the
+    // battery.
+    const rawLoad = get('houseLoadKw', i);
+    const rawSolar = get('solarKw', i);
+    row.houseLoadKw = rawLoad === null ? null : Math.max(0, rawLoad);
+    row.solarKw = rawSolar === null ? null : Math.max(0, rawSolar);
     row.batterySocPercent = get('batterySocPercent', i);
     const rawBatt = get('batteryPowerKw', i);
     // Internal convention: positive = charging.

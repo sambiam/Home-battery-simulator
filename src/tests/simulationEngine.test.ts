@@ -154,12 +154,11 @@ describe('runSimulation — battery behaviour', () => {
     expect(out.intervals[0]!.batterySocEndPercent).toBeCloseTo(50, 3);
   });
 
-  it('records which rule fired and why', () => {
+  it('records which rule fired and why, using the tariff-resolved price', () => {
     const rows = makeDay(2, (i) => ({
       houseLoadKw: 0,
       solarKw: 0,
       batterySocPercent: i === 0 ? 10 : null,
-      importPricePerKwh: 0.05,
     }));
     const strategy = makeStrategy({
       rules: [
@@ -175,10 +174,41 @@ describe('runSimulation — battery behaviour', () => {
         ),
       ],
     });
-    const out = runSimulation({ rows, strategy, tariff: flatTariff, timezone: TZ });
+    const cheapTariff: FixedTariff = { ...flatTariff, importRate: 0.05 };
+    const out = runSimulation({ rows, strategy, tariff: cheapTariff, timezone: TZ });
     expect(out.intervals[0]!.triggeredRuleId).toBe('cheap');
     expect(out.intervals[0]!.triggeredRuleName).toBe('Cheap charge');
     expect(out.intervals[0]!.actionType).toContain('chargeFromGrid');
+  });
+
+  it('does not fire a price rule based on a raw dataset price sensor unrelated to the tariff', () => {
+    // The dataset price sensor may be mapped to a wholesale feed while the
+    // strategy bills on a completely different fixed/TOU tariff — rules
+    // must react to what the tariff actually charges, not a stray sensor.
+    const rows = makeDay(2, (i) => ({
+      houseLoadKw: 0,
+      solarKw: 0,
+      batterySocPercent: i === 0 ? 10 : null,
+      importPricePerKwh: 0.05, // cheap per the raw sensor...
+    }));
+    const strategy = makeStrategy({
+      rules: [
+        alwaysRule(
+          { type: 'chargeFromGrid', targetSocPercent: null, kwh: null },
+          {
+            id: 'cheap',
+            name: 'Cheap charge',
+            conditions: [
+              { id: 'c1', field: 'importPrice', op: 'lt', value: 0.1, value2: null, values: null },
+            ],
+          },
+        ),
+      ],
+    });
+    // ...but flatTariff bills a flat 0.5/kWh regardless, so the rule must not fire.
+    const out = runSimulation({ rows, strategy, tariff: flatTariff, timezone: TZ });
+    expect(out.intervals[0]!.triggeredRuleId).toBeNull();
+    expect(out.intervals[0]!.simulatedGridImportKwh).toBe(0);
   });
 });
 

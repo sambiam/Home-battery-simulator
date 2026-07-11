@@ -43,12 +43,17 @@ function makeCtx(overrides: {
   row?: Parameters<typeof makeRow>[1];
 } = {}): RuleContext {
   const epochMs = DAY_START_UTC + (overrides.epochOffsetIntervals ?? 0) * INTERVAL_MS;
+  const row = makeRow(epochMs, { importPricePerKwh: 0.25, exportPricePerKwh: 0.1, ...overrides.row });
   return {
-    row: makeRow(epochMs, { importPricePerKwh: 0.25, exportPricePerKwh: 0.1, ...overrides.row }),
+    row,
     derived: makeDerived(overrides.derived),
     timezone: TZ,
     batterySocPercent: overrides.soc ?? 50,
     batteryKwh: ((overrides.soc ?? 50) / 100) * 32,
+    // Mirrors row price by default — tests exercising the tariff/pricer
+    // resolution path live in simulationEngine.test.ts.
+    effectiveImportPricePerKwh: row.importPricePerKwh,
+    effectiveExportPricePerKwh: row.exportPricePerKwh,
   };
 }
 

@@ -196,14 +196,47 @@ export interface DataWarning {
   message: string;
 }
 
-/** Persisted mapping from HA entity IDs to standard internal fields. */
+/**
+ * One parsed source of entities available for mapping: either the bundled
+ * default dataset, or a batch of user-uploaded HA history CSV file(s).
+ * Multiple batches can be pooled together so a single mapping can draw
+ * fields from different uploads (and the default data) at once.
+ */
+export interface EntityBatchInfo {
+  batchId: string;
+  /** Display label — file name(s) for uploads, a fixed name for the default. */
+  label: string;
+  isDefault: boolean;
+  /** ISO timestamp; empty for the default dataset. */
+  createdAt: string;
+  entityIds: string[];
+  stats: EntityStats[];
+  warnings: DataWarning[];
+  totalRows: number;
+}
+
+/**
+ * Persisted mapping from HA entity IDs to standard internal fields.
+ *
+ * Assignment values are "qualified keys" of the form `${batchId}::${entityId}`
+ * (see composeEntityKey/parseEntityKey in entityMapping.ts) so the same field
+ * can be sourced from any pooled batch — the current upload, an earlier
+ * upload, or the default dataset — even when entity_ids collide across them.
+ */
 export interface EntityMapping {
-  /** field -> entity_id */
+  /** field -> qualified entity key (batchId::entityId) */
   assignments: Partial<Record<StandardField, string>>;
   /** Sign convention for the battery power sensor. */
   batteryPowerConvention: 'positive-charge' | 'positive-discharge';
   /** Sign convention for a net grid power sensor. */
   gridNetPowerConvention: 'positive-import' | 'positive-export';
+  /**
+   * Per-field override when a raw sensor reports in a different unit than the
+   * field's standard unit (e.g. Home Assistant power sensors are commonly W,
+   * not kW). Value is one of that field's UnitChoice.value options; absent
+   * means the sensor already matches the standard unit.
+   */
+  unitOverrides?: Partial<Record<StandardField, string>>;
 }
 
 /** Versioned metadata for an imported dataset (rows stored separately). */
@@ -255,16 +288,22 @@ export interface TouBracket {
   days: DayGroup;
   /** 1-12; empty means every month (seasonal handling). */
   months: number[];
-  importRate: number;
-  /** Falls back to the tariff default export rate when null. */
-  exportRate: number | null;
+  /** $/kWh applied when this bracket matches. */
+  rate: number;
 }
 
+/**
+ * Import and export are tracked as independent bracket lists: many retailers
+ * (and wholesale-linked plans) use entirely different time windows for buy
+ * vs sell, not just different rates within the same window.
+ */
 export interface TimeOfUseTariff extends TariffBase {
   kind: 'timeOfUse';
-  brackets: TouBracket[];
-  /** Used for any interval not covered by a bracket. */
+  importBrackets: TouBracket[];
+  exportBrackets: TouBracket[];
+  /** Used for any interval not covered by an import bracket. */
   defaultImportRate: number;
+  /** Used for any interval not covered by an export bracket. */
   defaultExportRate: number;
 }
 
@@ -450,6 +489,8 @@ export interface SimulatedInterval {
   baseGridExportKwh: number;
   simulatedGridImportKwh: number;
   simulatedGridExportKwh: number;
+  houseLoadKw: number | null;
+  solarKw: number | null;
   batterySocStartPercent: number;
   batterySocEndPercent: number;
   actionType: string;

@@ -43,15 +43,28 @@ describe('time-of-use tariff', () => {
     expect(pricer.importCost(1, ctx(MONDAY_6PM)).rate).toBeCloseTo(0.55, 6);
   });
 
-  it('falls back to the default export rate when a bracket has none', () => {
+  it('prices export on its own independent bracket schedule', () => {
     const pricer = createTariffPricer(DEFAULT_TOU_TARIFF);
-    expect(pricer.exportRevenue(1, ctx(MONDAY_NOON)).rate).toBeCloseTo(0.04, 6);
+    // Noon falls in the 11:00-15:00 midday export bracket (distinct from the
+    // 10:00-15:00 import solar-sponge window).
+    expect(pricer.exportRevenue(1, ctx(MONDAY_NOON)).rate).toBeCloseTo(0, 6);
+    // 18:00 falls in the 16:00-21:00 evening export premium.
+    expect(pricer.exportRevenue(1, ctx(MONDAY_6PM)).rate).toBeCloseTo(0.1, 6);
+  });
+
+  it('falls back to the default export rate when no export bracket matches', () => {
+    const pricer = createTariffPricer(DEFAULT_TOU_TARIFF);
+    // 15:30 local: past the midday export window, before the evening one —
+    // even though import is still deep in its 15:00-01:00 peak bracket.
+    const MONDAY_1530 = Date.UTC(2025, 5, 2, 6, 0);
+    expect(pricer.importCost(1, ctx(MONDAY_1530)).rate).toBeCloseTo(0.55, 6);
+    expect(pricer.exportRevenue(1, ctx(MONDAY_1530)).rate).toBeCloseTo(0.04, 6);
   });
 
   it('handles weekday/weekend brackets', () => {
     const tariff: TimeOfUseTariff = {
       ...DEFAULT_TOU_TARIFF,
-      brackets: [
+      importBrackets: [
         {
           id: 'wd',
           name: 'Weekday day',
@@ -59,8 +72,7 @@ describe('time-of-use tariff', () => {
           endTime: '22:00',
           days: 'weekday',
           months: [],
-          importRate: 0.5,
-          exportRate: null,
+          rate: 0.5,
         },
       ],
       defaultImportRate: 0.2,
@@ -73,7 +85,7 @@ describe('time-of-use tariff', () => {
   it('handles seasonal (month-restricted) brackets', () => {
     const tariff: TimeOfUseTariff = {
       ...DEFAULT_TOU_TARIFF,
-      brackets: [
+      importBrackets: [
         {
           id: 'summer',
           name: 'Summer peak',
@@ -81,13 +93,38 @@ describe('time-of-use tariff', () => {
           endTime: '22:00',
           days: 'all',
           months: [12, 1, 2],
-          importRate: 0.9,
-          exportRate: null,
+          rate: 0.9,
         },
       ],
     };
     // June (month 6) should not match a Dec-Feb bracket.
-    expect(matchTouBracket(tariff.brackets, MONDAY_NOON, TZ)).toBeNull();
+    expect(matchTouBracket(tariff.importBrackets, MONDAY_NOON, TZ)).toBeNull();
+  });
+
+  it('treats a same start/end bracket ("00:00"-"00:00") as covering the full day', () => {
+    const tariff: TimeOfUseTariff = {
+      ...DEFAULT_TOU_TARIFF,
+      exportBrackets: [
+        { id: 'allday', name: 'All day', startTime: '00:00', endTime: '00:00', days: 'all', months: [], rate: 0.01 },
+      ],
+      defaultExportRate: 0.04, // must be ignored — the bracket should win at every hour
+    };
+    const pricer = createTariffPricer(tariff);
+    expect(pricer.exportRevenue(1, ctx(MONDAY_NOON)).rate).toBeCloseTo(0.01, 6);
+    expect(pricer.exportRevenue(1, ctx(MONDAY_6PM)).rate).toBeCloseTo(0.01, 6);
+  });
+
+  it('accepts "24:00" as an end time meaning end-of-day', () => {
+    const tariff: TimeOfUseTariff = {
+      ...DEFAULT_TOU_TARIFF,
+      exportBrackets: [
+        { id: 'allday', name: 'All day', startTime: '00:00', endTime: '24:00', days: 'all', months: [], rate: 0.01 },
+      ],
+      defaultExportRate: 0.04,
+    };
+    const pricer = createTariffPricer(tariff);
+    expect(pricer.exportRevenue(1, ctx(MONDAY_NOON)).rate).toBeCloseTo(0.01, 6);
+    expect(pricer.exportRevenue(1, ctx(MONDAY_6PM)).rate).toBeCloseTo(0.01, 6);
   });
 });
 
@@ -120,8 +157,7 @@ describe('tiered tariff', () => {
           endTime: '22:00',
           days: 'all',
           months: [],
-          importRate: 0.3,
-          exportRate: null,
+          rate: 0.3,
         },
       ],
     };
@@ -145,8 +181,7 @@ describe('tiered tariff', () => {
           endTime: '22:00',
           days: 'all',
           months: [],
-          importRate: 0.3,
-          exportRate: null,
+          rate: 0.3,
         },
       ],
     };

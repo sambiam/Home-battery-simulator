@@ -26,6 +26,15 @@ export interface RuleContext {
   timezone: string;
   batterySocPercent: number;
   batteryKwh: number;
+  /**
+   * Resolved $/kWh under the strategy's *selected tariff* for this interval
+   * (null when the tariff has no price, e.g. a wholesale gap). This is what
+   * the Price chart shows and what the interval is actually billed at — not
+   * the raw dataset price sensor, which for fixed/TOU/tiered tariffs has no
+   * relationship to the rates the tariff actually charges.
+   */
+  effectiveImportPricePerKwh: number | null;
+  effectiveExportPricePerKwh: number | null;
 }
 
 interface FieldInfo {
@@ -78,13 +87,13 @@ export const FIELD_ACCESSORS: Record<ConditionField, FieldInfo> = {
     label: 'import price',
     unit: '$/kWh',
     kind: 'number',
-    get: (c) => c.row.importPricePerKwh,
+    get: (c) => c.effectiveImportPricePerKwh,
   },
   exportPrice: {
     label: 'export price',
     unit: '$/kWh',
     kind: 'number',
-    get: (c) => c.row.exportPricePerKwh,
+    get: (c) => c.effectiveExportPricePerKwh,
   },
   importPriceRankDay: {
     label: 'import price rank (day)',

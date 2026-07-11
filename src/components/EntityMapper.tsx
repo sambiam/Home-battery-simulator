@@ -2,30 +2,63 @@
  * Maps uploaded Home Assistant entities onto the app's standard fields,
  * previews entity statistics, and builds the resampled 30-minute dataset.
  */
-import { useState } from 'react';
-import { FIELD_DEFS } from '../domain/entityMapping';
+import { useMemo, useState } from 'react';
+import { FIELD_DEFS, buildEntityPool, unitChoicesFor } from '../domain/entityMapping';
 import type { StandardField } from '../domain/schema';
 import { useAppStore } from '../store/appStore';
+import { DEFAULT_DATASET_NAME } from '../data/defaultDataset';
 import WarningList from './WarningList';
 
 export default function EntityMapper() {
   const upload = useAppStore((s) => s.upload);
+  const entityBatches = useAppStore((s) => s.entityBatches);
   const setMapping = useAppStore((s) => s.setMapping);
   const clearUpload = useAppStore((s) => s.clearUpload);
   const buildDataset = useAppStore((s) => s.buildDataset);
   const building = useAppStore((s) => s.building);
   const timezone = useAppStore((s) => s.timezone);
   const setTimezone = useAppStore((s) => s.setTimezone);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(upload?.isDefault ? DEFAULT_DATASET_NAME : '');
+
+  // Group the full entity pool by source so the dropdown can offer this
+  // upload's own entities, any previously uploaded ones, and the default
+  // dataset's entities side by side, labelled by where each came from.
+  const groupedOptions = useMemo(() => {
+    if (!upload) return [];
+    const pool = buildEntityPool(entityBatches, upload.batchId);
+    const byBatch = new Map<string, { label: string; isDefault: boolean; options: typeof pool }>();
+    for (const opt of pool) {
+      let group = byBatch.get(opt.batchId);
+      if (!group) {
+        group = { label: opt.sourceLabel, isDefault: opt.isDefault, options: [] };
+        byBatch.set(opt.batchId, group);
+      }
+      group.options.push(opt);
+    }
+    return [...byBatch.entries()].map(([batchId, group]) => ({
+      batchId,
+      label:
+        batchId === upload.batchId
+          ? `${group.label} (this upload)`
+          : group.isDefault
+            ? `${group.label} (default)`
+            : group.label,
+      options: group.options,
+    }));
+  }, [entityBatches, upload]);
 
   if (!upload) return null;
-  const { mapping, stats, entityIds } = upload;
+  const { mapping, stats } = upload;
 
-  const assign = (field: StandardField, entityId: string) => {
+  const assign = (field: StandardField, entityKey: string) => {
     const assignments = { ...mapping.assignments };
-    if (entityId === '') delete assignments[field];
-    else assignments[field] = entityId;
+    if (entityKey === '') delete assignments[field];
+    else assignments[field] = entityKey;
     setMapping({ ...mapping, assignments });
+  };
+
+  const setUnit = (field: StandardField, unit: string) => {
+    setMapping({ ...mapping, unitOverrides: { ...mapping.unitOverrides, [field]: unit } });
   };
 
   return (
@@ -71,29 +104,53 @@ export default function EntityMapper() {
         <h3 className="mb-2 text-lg font-semibold">Map entities to standard fields</h3>
         <p className="mb-3 text-sm text-stone-500">
           Known entities were detected automatically — adjust anything that looks wrong. Unmapped fields
-          are simply unavailable to strategies.
+          are simply unavailable to strategies. For grid import/export, one signed power sensor covers
+          both directions — assign it to "Grid net power" below and set the sign convention to match. If
+          a sensor reports in a different unit than expected (e.g. Watts instead of kW, a very common
+          Home Assistant default), pick the matching unit alongside it.
         </p>
         <div className="grid gap-x-8 gap-y-2 md:grid-cols-2">
-          {FIELD_DEFS.map((def) => (
-            <label key={def.field} className="flex items-center justify-between gap-3 text-sm">
-              <span title={def.description} className="w-1/2 truncate">
-                {def.label}
-                {def.unit && <span className="ml-1 text-xs text-stone-400">({def.unit})</span>}
-              </span>
-              <select
-                value={mapping.assignments[def.field] ?? ''}
-                onChange={(e) => assign(def.field, e.target.value)}
-                className="w-1/2 rounded border border-stone-300 px-2 py-1 text-xs"
-              >
-                <option value="">— not mapped —</option>
-                {entityIds.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
+          {FIELD_DEFS.map((def) => {
+            const unitChoices = unitChoicesFor(def.unit);
+            return (
+              <label key={def.field} className="flex items-center justify-between gap-2 text-sm">
+                <span title={def.description} className="w-[40%] truncate">
+                  {def.label}
+                  {def.unit && <span className="ml-1 text-xs text-stone-400">({def.unit})</span>}
+                </span>
+                <select
+                  value={mapping.assignments[def.field] ?? ''}
+                  onChange={(e) => assign(def.field, e.target.value)}
+                  className="min-w-0 flex-1 rounded border border-stone-300 px-2 py-1 text-xs"
+                >
+                  <option value="">— not mapped —</option>
+                  {groupedOptions.map((group) => (
+                    <optgroup key={group.batchId} label={group.label}>
+                      {group.options.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {opt.entityId}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                {unitChoices && (
+                  <select
+                    value={mapping.unitOverrides?.[def.field] ?? unitChoices[0]!.value}
+                    onChange={(e) => setUnit(def.field, e.target.value)}
+                    title="Unit the raw sensor actually reports, if different from the standard unit"
+                    className="w-20 shrink-0 rounded border border-stone-300 px-1 py-1 text-xs"
+                  >
+                    {unitChoices.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </label>
+            );
+          })}
         </div>
         <div className="mt-3 flex flex-wrap gap-6 text-sm">
           <label className="flex items-center gap-2">
@@ -150,7 +207,7 @@ export default function EntityMapper() {
         >
           {building ? 'Resampling to 30-minute grid…' : 'Build dataset'}
         </button>
-        <button onClick={clearUpload} className="text-sm text-stone-500 underline">
+        <button onClick={() => void clearUpload()} className="text-sm text-stone-500 underline">
           Discard upload
         </button>
       </section>

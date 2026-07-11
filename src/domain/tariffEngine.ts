@@ -109,13 +109,13 @@ function createTouPricer(tariff: TimeOfUseTariff): TariffPricer {
   return {
     dailySupplyCharge: tariff.dailySupplyCharge,
     importCost: (kwh, ctx) => {
-      const bracket = matchTouBracket(tariff.brackets, ctx.epochMs, ctx.timezone);
-      const rate = bracket ? bracket.importRate : tariff.defaultImportRate;
+      const bracket = matchTouBracket(tariff.importBrackets, ctx.epochMs, ctx.timezone);
+      const rate = bracket ? bracket.rate : tariff.defaultImportRate;
       return priced(kwh * rate, rate);
     },
     exportRevenue: (kwh, ctx) => {
-      const bracket = matchTouBracket(tariff.brackets, ctx.epochMs, ctx.timezone);
-      const rate = bracket?.exportRate ?? tariff.defaultExportRate;
+      const bracket = matchTouBracket(tariff.exportBrackets, ctx.epochMs, ctx.timezone);
+      const rate = bracket ? bracket.rate : tariff.defaultExportRate;
       return priced(kwh * rate, rate);
     },
   };
@@ -132,7 +132,7 @@ function createTieredPricer(tariff: TieredTariff): TariffPricer {
       return { tier1: tariff.tier1Rate, tier2: tariff.tier2Rate };
     }
     const bracket = matchTouBracket(tariff.brackets, ctx.epochMs, ctx.timezone);
-    const bracketRate = bracket ? bracket.importRate : tariff.tier1Rate;
+    const bracketRate = bracket ? bracket.rate : tariff.tier1Rate;
     return tariff.touMode === 'replaceBase'
       ? // TOU sets the in-allowance rate; over-allowance switches to tier2.
         { tier1: bracketRate, tier2: tariff.tier2Rate }

@@ -39,7 +39,17 @@ import { clamp, round } from './units';
  * Bump on any change that could alter simulation results. Recorded in every
  * SimulationResult so historical runs remain attributable to exact logic.
  */
-export const ENGINE_VERSION = '1.0.0';
+export const ENGINE_VERSION = '1.1.0';
+
+/**
+ * Negligible probe quantity used to read a tariff's current $/kWh rate
+ * ahead of knowing the interval's actual import/export kWh (rules must see
+ * "what would this cost right now", not the cost of a specific flow). Rate
+ * is independent of the probed quantity for every pricer except tiered,
+ * where a near-zero probe still reflects whichever side of the daily
+ * allowance the interval falls on.
+ */
+const RATE_PROBE_KWH = 1e-6;
 
 export interface SimulationRunInput {
   rows: IntervalRow[];
@@ -136,6 +146,20 @@ export function runSimulation(input: SimulationRunInput): SimulationRunOutput {
     const socStartPercent = (socKwh / battery.capacityKwh) * 100;
     const derived = computeDerivedFields(row, i, staticDerived, socStartPercent, constants);
 
+    // Built ahead of the flow simulation: rules must see the tariff's actual
+    // $/kWh for this interval (what the Price chart shows and what will be
+    // billed), not a value that depends on the flow the rules themselves
+    // are about to decide.
+    const priceCtx = {
+      epochMs: row.epochMs,
+      timezone,
+      datasetImportPrice: row.importPricePerKwh,
+      datasetExportPrice: row.exportPricePerKwh,
+      importedTodayKwh,
+    };
+    const importProbe = pricer.importCost(RATE_PROBE_KWH, priceCtx);
+    const exportProbe = pricer.exportRevenue(RATE_PROBE_KWH, priceCtx);
+
     let simImport: number;
     let simExport: number;
     let actionType = 'idle';
@@ -154,6 +178,8 @@ export function runSimulation(input: SimulationRunInput): SimulationRunOutput {
         timezone,
         batterySocPercent: socStartPercent,
         batteryKwh: socKwh,
+        effectiveImportPricePerKwh: importProbe.missingPrice ? null : importProbe.rate,
+        effectiveExportPricePerKwh: exportProbe.missingPrice ? null : exportProbe.rate,
       };
       const fired = selectRules(strategy.rules, ctx, strategy.combineCompatibleRules);
       if (fired.length > 0) {
@@ -256,13 +282,6 @@ export function runSimulation(input: SimulationRunInput): SimulationRunOutput {
         actionNames.length > 0 ? actionNames.join('+') : battToLoad > 0 || solarToBatt > 0 ? 'selfConsumption' : 'idle';
     }
 
-    const priceCtx = {
-      epochMs: row.epochMs,
-      timezone,
-      datasetImportPrice: row.importPricePerKwh,
-      datasetExportPrice: row.exportPricePerKwh,
-      importedTodayKwh,
-    };
     const imp = pricer.importCost(simImport, priceCtx);
     const exp = pricer.exportRevenue(simExport, priceCtx);
     if ((imp.missingPrice && simImport > 0) || (exp.missingPrice && simExport > 0)) missingPriceCount++;
@@ -279,6 +298,8 @@ export function runSimulation(input: SimulationRunInput): SimulationRunOutput {
       baseGridExportKwh: row.gridExportKwh,
       simulatedGridImportKwh: round(simImport, 6),
       simulatedGridExportKwh: round(simExport, 6),
+      houseLoadKw: row.houseLoadKw,
+      solarKw: row.solarKw,
       batterySocStartPercent: round(socStartPercent, 3),
       batterySocEndPercent: round(socEndPercent, 3),
       actionType,

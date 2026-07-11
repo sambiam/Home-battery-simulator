@@ -53,18 +53,17 @@ function call<T extends WorkerResponse>(request: RequestWithoutId): Promise<T> {
 }
 
 export function parseInWorker(
-  uploadId: string,
+  batchId: string,
   files: { name: string; content: string }[],
 ): Promise<ParseResponse> {
-  return call<ParseResponse>({ type: 'parse', uploadId, files });
+  return call<ParseResponse>({ type: 'parse', batchId, files });
 }
 
 export function buildInWorker(
-  uploadId: string,
-  mapping: ParseResponse['suggestedMapping'],
+  mapping: Extract<WorkerRequest, { type: 'build' }>['mapping'],
   timezone: string,
 ): Promise<BuildResponse> {
-  return call<BuildResponse>({ type: 'build', uploadId, mapping, timezone });
+  return call<BuildResponse>({ type: 'build', mapping, timezone });
 }
 
 export function simulateInWorker(

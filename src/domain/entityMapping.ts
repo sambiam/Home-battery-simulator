@@ -7,7 +7,7 @@
  * Adding a new standard field = add one entry here plus its slot on
  * IntervalRow.
  */
-import type { EntityMapping, ResampleKind, StandardField } from './schema';
+import type { EntityBatchInfo, EntityMapping, ResampleKind, StandardField } from './schema';
 
 export interface FieldDef {
   field: StandardField;
@@ -113,13 +113,14 @@ export const FIELD_DEFS: FieldDef[] = [
   },
   {
     field: 'gridNetPowerKw',
-    label: 'Grid net power',
+    label: 'Grid import/export power (signed)',
     unit: 'kW',
     resample: 'power',
     knownEntities: ['sensor.input_power', 'sensor.active_power'],
     patterns: [/input_power/, /active_power/, /grid_power/],
     required: false,
-    description: 'Signed grid power meter — fallback for import/export when no cumulative meters exist.',
+    description:
+      'One sensor covers both import and export — set the sign convention below to say which sign means import. Fallback for import/export when no cumulative meters exist.',
   },
   {
     field: 'solarForecastRemainingKwh',
@@ -202,30 +203,156 @@ export function emptyMapping(): EntityMapping {
     assignments: {},
     batteryPowerConvention: 'positive-charge',
     gridNetPowerConvention: 'positive-import',
+    unitOverrides: {},
   };
 }
 
+export interface UnitChoice {
+  /** Stored in EntityMapping.unitOverrides. */
+  value: string;
+  label: string;
+  /** Multiplier applied to raw sensor values to reach the field's standard unit. */
+  scale: number;
+}
+
 /**
- * Suggest a mapping for the entities found in an upload. Exact known-entity
- * matches win; otherwise the first entity matching a pattern is used.
+ * Common unit mismatches between Home Assistant sensors and this app's
+ * standard fields (HA power sensors are conventionally Watts, not kW; some
+ * price integrations report cents rather than dollars). Returns null for
+ * units with no plausible alternative (e.g. percent).
  */
-export function autoDetectMapping(entityIds: string[]): EntityMapping {
+export function unitChoicesFor(standardUnit: string): UnitChoice[] | null {
+  switch (standardUnit) {
+    case 'kW':
+      return [
+        { value: 'kW', label: 'kW', scale: 1 },
+        { value: 'W', label: 'W', scale: 0.001 },
+      ];
+    case 'kWh':
+      return [
+        { value: 'kWh', label: 'kWh', scale: 1 },
+        { value: 'Wh', label: 'Wh', scale: 0.001 },
+      ];
+    case '$/kWh':
+      return [
+        { value: '$/kWh', label: '$/kWh', scale: 1 },
+        { value: 'c/kWh', label: 'c/kWh', scale: 0.01 },
+      ];
+    default:
+      return null;
+  }
+}
+
+/** Scale factor for a field given the user's chosen unit override (1 = no conversion). */
+export function unitScaleFor(def: FieldDef, selection: string | undefined): number {
+  const choices = unitChoicesFor(def.unit);
+  if (!choices) return 1;
+  return choices.find((c) => c.value === selection)?.scale ?? 1;
+}
+
+// ---------------------------------------------------------------------------
+// Entity pooling across sources (default dataset + every uploaded batch)
+// ---------------------------------------------------------------------------
+
+const ENTITY_KEY_SEPARATOR = '::';
+
+/** Encode a (batch, entity) pair into the string stored in EntityMapping.assignments. */
+export function composeEntityKey(batchId: string, entityId: string): string {
+  return `${batchId}${ENTITY_KEY_SEPARATOR}${entityId}`;
+}
+
+/** Decode a qualified entity key back into its batch and entity id. Returns null for malformed/legacy keys. */
+export function parseEntityKey(key: string): { batchId: string; entityId: string } | null {
+  const i = key.indexOf(ENTITY_KEY_SEPARATOR);
+  if (i === -1) return null;
+  return { batchId: key.slice(0, i), entityId: key.slice(i + ENTITY_KEY_SEPARATOR.length) };
+}
+
+export interface EntityOption {
+  /** Value stored in EntityMapping.assignments — composeEntityKey(batchId, entityId). */
+  key: string;
+  batchId: string;
+  entityId: string;
+  sourceLabel: string;
+  isDefault: boolean;
+}
+
+/**
+ * Flatten every pooled batch's entities into selectable options, one per
+ * (batch, entity) pair — so the same entity_id from two different batches
+ * shows up as two distinct, separately-labelled options. When `preferredBatchId`
+ * is given (typically the batch just uploaded), its entities are ordered
+ * first so auto-detection prefers the freshest data on ties.
+ */
+export function buildEntityPool(batches: EntityBatchInfo[], preferredBatchId?: string): EntityOption[] {
+  const ordered = preferredBatchId
+    ? [...batches].sort((a, b) =>
+        a.batchId === preferredBatchId ? -1 : b.batchId === preferredBatchId ? 1 : 0,
+      )
+    : batches;
+  const pool: EntityOption[] = [];
+  for (const batch of ordered) {
+    for (const entityId of batch.entityIds) {
+      pool.push({
+        key: composeEntityKey(batch.batchId, entityId),
+        batchId: batch.batchId,
+        entityId,
+        sourceLabel: batch.label,
+        isDefault: batch.isDefault,
+      });
+    }
+  }
+  return pool;
+}
+
+/**
+ * Suggest a mapping from a pool of entities (see buildEntityPool). Exact
+ * known-entity matches win; otherwise the first entity matching a pattern is
+ * used. Earlier options in the pool win ties, so callers should order the
+ * pool with their preferred/freshest batch first.
+ */
+export function autoDetectMapping(pool: EntityOption[]): EntityMapping {
   const mapping = emptyMapping();
-  const available = new Set(entityIds);
 
   for (const def of FIELD_DEFS) {
-    const exact = def.knownEntities.find((e) => available.has(e));
+    const exact = pool.find((opt) => def.knownEntities.includes(opt.entityId));
     if (exact) {
-      mapping.assignments[def.field] = exact;
+      mapping.assignments[def.field] = exact.key;
       continue;
     }
     for (const pattern of def.patterns) {
-      const match = entityIds.find((e) => pattern.test(e));
+      const match = pool.find((opt) => pattern.test(opt.entityId));
       if (match) {
-        mapping.assignments[def.field] = match;
+        mapping.assignments[def.field] = match.key;
         break;
       }
     }
   }
   return mapping;
+}
+
+/** Drop assignments whose qualified key no longer resolves in the given pool (e.g. its batch was removed). */
+export function pruneMapping(mapping: EntityMapping, pool: EntityOption[]): EntityMapping {
+  const validKeys = new Set(pool.map((opt) => opt.key));
+  const assignments: Partial<Record<StandardField, string>> = {};
+  for (const [field, key] of Object.entries(mapping.assignments) as [StandardField, string][]) {
+    if (validKeys.has(key)) assignments[field] = key;
+  }
+  return { ...mapping, assignments };
+}
+
+/**
+ * Combine a freshly auto-detected mapping with a previous in-progress one:
+ * the previous mapping's per-field choices and conventions win (they reflect
+ * a user's earlier decisions), while the fresh suggestion fills in any field
+ * the previous mapping left unassigned.
+ */
+export function mergeMappings(suggested: EntityMapping, previous: EntityMapping | undefined): EntityMapping {
+  if (!previous) return suggested;
+  return {
+    assignments: { ...suggested.assignments, ...previous.assignments },
+    batteryPowerConvention: previous.batteryPowerConvention,
+    gridNetPowerConvention: previous.gridNetPowerConvention,
+    unitOverrides: { ...suggested.unitOverrides, ...previous.unitOverrides },
+  };
 }

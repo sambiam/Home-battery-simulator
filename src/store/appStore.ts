@@ -5,10 +5,9 @@
  */
 import { create } from 'zustand';
 import type {
-  DataWarning,
   DatasetMeta,
+  EntityBatchInfo,
   EntityMapping,
-  EntityStats,
   IntervalRow,
   SimulatedInterval,
   SimulationResult,
@@ -17,7 +16,15 @@ import type {
   VersionRef,
 } from '../domain/schema';
 import { versionKey } from '../domain/schema';
+import { normalizeTariff } from '../domain/tariffMigration';
+import { autoDetectMapping, buildEntityPool, mergeMappings, pruneMapping } from '../domain/entityMapping';
 import { DEFAULT_TIMEZONE } from '../domain/time';
+import {
+  DEFAULT_BATCH_ID,
+  DEFAULT_DATASET_FILE_NAME,
+  DEFAULT_DATASET_NAME,
+  DEFAULT_DATASET_URL,
+} from '../data/defaultDataset';
 import { ENGINE_VERSION } from '../domain/simulationEngine';
 import { prepareEdit, duplicateEntity, createVersionMeta } from '../domain/versioning';
 import { newId } from '../domain/units';
@@ -30,19 +37,36 @@ import {
   loadDatasetRows,
   saveSimulation,
   loadSimulationIntervals,
+  saveUploadBatch,
+  listUploadBatches,
+  deleteUploadBatch,
   deleteSimulation as dbDeleteSimulation,
   deleteDataset as dbDeleteDataset,
 } from './db';
 import { buildInWorker, parseInWorker, simulateInWorker } from '../workers/workerClient';
 
+/** The batch currently being mapped in the EntityMapper — a view onto one EntityBatchInfo plus its in-progress mapping. */
 export interface UploadState {
-  uploadId: string;
+  batchId: string;
   fileNames: string[];
   totalRows: number;
-  stats: EntityStats[];
-  warnings: DataWarning[];
+  stats: EntityBatchInfo['stats'];
+  warnings: EntityBatchInfo['warnings'];
   entityIds: string[];
   mapping: EntityMapping;
+  /** True when this upload came from the bundled sample dataset, not a user file. */
+  isDefault: boolean;
+}
+
+/** Build the mapping for a batch that's about to become the active upload, folding in any previous in-progress choices. */
+function deriveMapping(
+  entityBatches: EntityBatchInfo[],
+  batchId: string,
+  previous: EntityMapping | undefined,
+): EntityMapping {
+  const pool = buildEntityPool(entityBatches, batchId);
+  const suggested = autoDetectMapping(pool);
+  return mergeMappings(suggested, previous ? pruneMapping(previous, pool) : undefined);
 }
 
 interface AppState {
@@ -53,6 +77,12 @@ interface AppState {
   upload: UploadState | null;
   parsing: boolean;
   building: boolean;
+  loadingDefault: boolean;
+
+  /** Every entity source pooled for mapping: the default dataset plus every persisted upload. */
+  entityBatches: EntityBatchInfo[];
+  entityBatchesLoaded: boolean;
+  loadingEntityBatches: boolean;
 
   datasets: DatasetMeta[];
   activeDatasetRef: VersionRef | null;
@@ -69,9 +99,14 @@ interface AppState {
   setTimezone(tz: string): void;
   setError(message: string | null): void;
 
-  parseFiles(files: { name: string; content: string }[]): Promise<void>;
+  /** Loads the default dataset's entities and any persisted uploads into `entityBatches`. Idempotent per session. */
+  ensureEntityBatchesLoaded(): Promise<void>;
+  removeUploadBatch(batchId: string): Promise<void>;
+
+  parseFiles(files: { name: string; content: string }[], isDefault?: boolean): Promise<void>;
+  loadDefaultDataset(): Promise<void>;
   setMapping(mapping: EntityMapping): void;
-  clearUpload(): void;
+  clearUpload(): Promise<void>;
   buildDataset(name: string): Promise<void>;
   selectDataset(ref: VersionRef): Promise<void>;
   removeDataset(ref: VersionRef): Promise<void>;
@@ -93,16 +128,63 @@ interface AppState {
 }
 
 async function refreshEntities(set: (partial: Partial<AppState>) => void): Promise<void> {
-  const [tariffs, strategies, datasets, simulations] = await Promise.all([
+  const [rawTariffs, strategies, datasets, simulations] = await Promise.all([
     latestVersions(db.tariffs),
     latestVersions(db.strategies),
     latestVersions(db.datasets),
     db.simulations.orderBy('runAt').reverse().toArray(),
   ]);
+  const tariffs = rawTariffs.map(normalizeTariff);
   tariffs.sort((a, b) => a.name.localeCompare(b.name));
   strategies.sort((a, b) => a.name.localeCompare(b.name));
   datasets.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   set({ tariffs, strategies, datasets, simulations });
+}
+
+/** Re-parses every persisted upload batch plus the bundled default dataset, populating both the worker's cache and the pool. */
+async function hydrateEntityBatches(): Promise<EntityBatchInfo[]> {
+  const batches: EntityBatchInfo[] = [];
+
+  const stored = await listUploadBatches();
+  for (const record of stored) {
+    try {
+      const response = await parseInWorker(record.batchId, record.files);
+      batches.push({
+        batchId: record.batchId,
+        label: record.label,
+        isDefault: false,
+        createdAt: record.createdAt,
+        entityIds: response.entityIds,
+        stats: response.stats,
+        warnings: response.warnings,
+        totalRows: response.totalRows,
+      });
+    } catch {
+      // Corrupt/unreadable stored batch — skip it rather than blocking the rest.
+    }
+  }
+
+  try {
+    const res = await fetch(DEFAULT_DATASET_URL);
+    if (res.ok) {
+      const content = await res.text();
+      const response = await parseInWorker(DEFAULT_BATCH_ID, [{ name: DEFAULT_DATASET_FILE_NAME, content }]);
+      batches.push({
+        batchId: DEFAULT_BATCH_ID,
+        label: DEFAULT_DATASET_NAME,
+        isDefault: true,
+        createdAt: '',
+        entityIds: response.entityIds,
+        stats: response.stats,
+        warnings: response.warnings,
+        totalRows: response.totalRows,
+      });
+    }
+  } catch {
+    // Default sample dataset unreachable — non-fatal, it just won't be pooled.
+  }
+
+  return batches;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -112,6 +194,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   upload: null,
   parsing: false,
   building: false,
+  loadingDefault: false,
+  entityBatches: [],
+  entityBatchesLoaded: false,
+  loadingEntityBatches: false,
   datasets: [],
   activeDatasetRef: null,
   activeRows: null,
@@ -144,20 +230,71 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ error: message });
   },
 
-  async parseFiles(files) {
+  async ensureEntityBatchesLoaded() {
+    if (get().entityBatchesLoaded || get().loadingEntityBatches) return;
+    set({ loadingEntityBatches: true });
+    try {
+      const batches = await hydrateEntityBatches();
+      // Any batch already pooled this session (e.g. from a parse that happened
+      // before hydration finished) takes priority over the hydrated copy.
+      const known = new Set(get().entityBatches.map((b) => b.batchId));
+      set({
+        entityBatches: [...batches.filter((b) => !known.has(b.batchId)), ...get().entityBatches],
+        entityBatchesLoaded: true,
+      });
+    } catch (error) {
+      set({ error: `Failed to load previously uploaded sensors: ${error instanceof Error ? error.message : error}` });
+    } finally {
+      set({ loadingEntityBatches: false });
+    }
+  },
+
+  async removeUploadBatch(batchId) {
+    const batch = get().entityBatches.find((b) => b.batchId === batchId);
+    if (!batch || batch.isDefault) return;
+    if (get().upload?.batchId === batchId) return;
+    await deleteUploadBatch(batchId);
+    const entityBatches = get().entityBatches.filter((b) => b.batchId !== batchId);
+    const upload = get().upload;
+    set({
+      entityBatches,
+      upload: upload ? { ...upload, mapping: pruneMapping(upload.mapping, buildEntityPool(entityBatches)) } : upload,
+    });
+  },
+
+  async parseFiles(files, isDefault = false) {
     set({ parsing: true, error: null });
     try {
-      const uploadId = newId('upload');
-      const response = await parseInWorker(uploadId, files);
+      const batchId = isDefault ? DEFAULT_BATCH_ID : newId('batch');
+      const response = await parseInWorker(batchId, files);
+      const label = isDefault ? DEFAULT_DATASET_NAME : files.map((f) => f.name).join(', ');
+      const createdAt = new Date().toISOString();
+      const batch: EntityBatchInfo = {
+        batchId,
+        label,
+        isDefault,
+        createdAt,
+        entityIds: response.entityIds,
+        stats: response.stats,
+        warnings: response.warnings,
+        totalRows: response.totalRows,
+      };
+      if (!isDefault) {
+        await saveUploadBatch({ batchId, label, createdAt, files });
+      }
+      const entityBatches = [...get().entityBatches.filter((b) => b.batchId !== batchId), batch];
+      const mapping = deriveMapping(entityBatches, batchId, get().upload?.mapping);
       set({
+        entityBatches,
         upload: {
-          uploadId,
+          batchId,
           fileNames: files.map((f) => f.name),
           totalRows: response.totalRows,
           stats: response.stats,
           warnings: response.warnings,
           entityIds: response.entityIds,
-          mapping: response.suggestedMapping,
+          mapping,
+          isDefault,
         },
       });
     } catch (error) {
@@ -167,12 +304,49 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async loadDefaultDataset() {
+    set({ loadingDefault: true, error: null });
+    try {
+      const cached = get().entityBatches.find((b) => b.batchId === DEFAULT_BATCH_ID);
+      if (cached) {
+        const entityBatches = get().entityBatches;
+        const mapping = deriveMapping(entityBatches, DEFAULT_BATCH_ID, get().upload?.mapping);
+        set({
+          upload: {
+            batchId: DEFAULT_BATCH_ID,
+            fileNames: [DEFAULT_DATASET_FILE_NAME],
+            totalRows: cached.totalRows,
+            stats: cached.stats,
+            warnings: cached.warnings,
+            entityIds: cached.entityIds,
+            mapping,
+            isDefault: true,
+          },
+        });
+      } else {
+        const res = await fetch(DEFAULT_DATASET_URL);
+        if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+        const content = await res.text();
+        await get().parseFiles([{ name: DEFAULT_DATASET_FILE_NAME, content }], true);
+      }
+    } catch (error) {
+      set({ error: `Failed to load default data: ${error instanceof Error ? error.message : error}` });
+    } finally {
+      set({ loadingDefault: false });
+    }
+  },
+
   setMapping(mapping) {
     const upload = get().upload;
     if (upload) set({ upload: { ...upload, mapping } });
   },
 
-  clearUpload() {
+  async clearUpload() {
+    const upload = get().upload;
+    if (upload && !upload.isDefault) {
+      await deleteUploadBatch(upload.batchId);
+      set({ entityBatches: get().entityBatches.filter((b) => b.batchId !== upload.batchId) });
+    }
     set({ upload: null });
   },
 
@@ -181,7 +355,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!upload) return;
     set({ building: true, error: null });
     try {
-      const response = await buildInWorker(upload.uploadId, upload.mapping, timezone);
+      const response = await buildInWorker(upload.mapping, timezone);
       const meta: DatasetMeta = {
         ...createVersionMeta(name || `Dataset ${new Date().toLocaleDateString()}`),
         timezone,
@@ -247,8 +421,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     await refreshEntities(set);
   },
 
-  tariffVersions(id) {
-    return allVersionsOf(db.tariffs, id);
+  async tariffVersions(id) {
+    const versions = await allVersionsOf(db.tariffs, id);
+    return versions.map(normalizeTariff);
   },
 
   async saveStrategy(strategy, changeNotes) {
@@ -284,13 +459,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const strategy = strategies.find((s) => s.id === strategyId);
     if (!strategy) return;
-    const tariff = strategy.tariffVersion
+    const rawTariff = strategy.tariffVersion
       ? await db.tariffs.get([strategy.tariffId, strategy.tariffVersion])
       : tariffs.find((t) => t.id === strategy.tariffId);
-    if (!tariff) {
+    if (!rawTariff) {
       set({ error: `Strategy "${strategy.name}" references a tariff that no longer exists.` });
       return;
     }
+    const tariff = normalizeTariff(rawTariff);
 
     set({ runningStrategyIds: [...get().runningStrategyIds, strategyId], error: null });
     try {

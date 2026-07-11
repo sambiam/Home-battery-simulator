@@ -4,14 +4,15 @@
  * no logic lives here beyond message routing and an in-worker cache of
  * parsed uploads (so entity mapping round-trips don't re-parse the CSV).
  */
-import { parseHaHistoryCsv, type ParsedHistory } from '../domain/haHistoryParser';
+import { parseHaHistoryCsv, type ParsedHistory, type StatePoint } from '../domain/haHistoryParser';
 import { buildIntervalRows } from '../domain/resampling';
-import { autoDetectMapping } from '../domain/entityMapping';
+import { parseEntityKey } from '../domain/entityMapping';
 import { runSimulation } from '../domain/simulationEngine';
 import { getBuiltinPriceHistory } from '../data/builtinPriceHistory';
 import type { WorkerRequest, WorkerResponse } from './protocol';
 
-const parsedUploads = new Map<string, ParsedHistory>();
+/** Every batch ever parsed this worker lifetime (a page load), keyed by batchId. */
+const parsedBatches = new Map<string, ParsedHistory>();
 
 function respond(message: WorkerResponse): void {
   (self as unknown as Worker).postMessage(message);
@@ -26,23 +27,32 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
           request.files.map((f) => f.content),
           request.files.map((f) => f.name),
         );
-        parsedUploads.set(request.uploadId, parsed);
+        parsedBatches.set(request.batchId, parsed);
         respond({
           type: 'parsed',
           requestId: request.requestId,
-          uploadId: request.uploadId,
+          batchId: request.batchId,
           stats: parsed.stats,
           warnings: parsed.warnings,
           totalRows: parsed.totalRows,
           entityIds: [...parsed.series.keys()].sort(),
-          suggestedMapping: autoDetectMapping([...parsed.series.keys()]),
         });
         break;
       }
       case 'build': {
-        const parsed = parsedUploads.get(request.uploadId);
-        if (!parsed) throw new Error('Upload no longer cached in the worker — re-upload the CSV.');
-        const { rows, warnings } = buildIntervalRows(parsed, request.mapping, request.timezone);
+        // Assignment values are qualified batchId::entityId keys, potentially
+        // spanning several previously-parsed batches — resolve each into the
+        // raw series under that same key so buildIntervalRows can stay
+        // batch-agnostic.
+        const series = new Map<string, StatePoint[]>();
+        for (const key of Object.values(request.mapping.assignments)) {
+          if (!key || series.has(key)) continue;
+          const ref = parseEntityKey(key);
+          const pts = ref ? parsedBatches.get(ref.batchId)?.series.get(ref.entityId) : undefined;
+          if (pts) series.set(key, pts);
+        }
+        const merged: ParsedHistory = { series, stats: [], warnings: [], totalRows: 0 };
+        const { rows, warnings } = buildIntervalRows(merged, request.mapping, request.timezone);
         respond({ type: 'built', requestId: request.requestId, rows, warnings });
         break;
       }

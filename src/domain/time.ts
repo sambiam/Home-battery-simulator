@@ -71,12 +71,17 @@ export function localIntervalIndex(epochMs: number, timezone: string): number {
   return Math.floor((dt.hour * 60 + dt.minute) / INTERVAL_MINUTES);
 }
 
-/** Parse "HH:mm" to minutes since midnight. Returns null when malformed. */
+/**
+ * Parse "HH:mm" to minutes since midnight. Returns null when malformed.
+ * "24:00" is accepted as the end-of-day boundary (1440) — the natural way
+ * to write "until midnight" for a bracket's endTime.
+ */
 export function parseTimeOfDay(hhmm: string): number | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
   if (!m) return null;
   const hours = Number(m[1]);
   const minutes = Number(m[2]);
+  if (hours === 24 && minutes === 0) return 1440;
   if (hours > 23 || minutes > 59) return null;
   return hours * 60 + minutes;
 }
@@ -89,10 +94,12 @@ export function minutesSinceMidnight(epochMs: number, timezone: string): number 
 
 /**
  * Whether a local time falls inside [start, end). Supports windows that wrap
- * past midnight (e.g. 22:00-07:00). A zero-length window matches nothing.
+ * past midnight (e.g. 22:00-07:00). A zero-length window (equal start/end,
+ * e.g. "00:00"-"00:00") is the natural way to write "all day" and is treated
+ * as covering the full 24 hours, not as matching nothing.
  */
 export function isTimeInWindow(minutes: number, startMinutes: number, endMinutes: number): boolean {
-  if (startMinutes === endMinutes) return false;
+  if (startMinutes === endMinutes) return true;
   if (startMinutes < endMinutes) return minutes >= startMinutes && minutes < endMinutes;
   return minutes >= startMinutes || minutes < endMinutes;
 }
