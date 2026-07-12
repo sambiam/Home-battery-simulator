@@ -35,17 +35,26 @@ export interface RuleContext {
    */
   effectiveImportPricePerKwh: number | null;
   effectiveExportPricePerKwh: number | null;
+  priceRankingMatches?: Set<string>;
+  highestPredictedPricesMatches?: Set<string>;
+  evPluggedIn?: boolean;
+  evSocPercent?: number;
+  evRemainingRangeKm?: number;
+  evEnergyRequiredKwh?: number;
+  siteImportHeadroomKw?: number;
 }
 
-interface FieldInfo {
+export interface FieldInfo {
   label: string;
   unit: string;
-  /** 'number' compares numerically; 'time' compares "HH:mm" strings. */
-  kind: 'number' | 'time';
-  get(ctx: RuleContext): number | null;
+  /** Number values compare numerically; time and date values are normalized before comparison. */
+  kind: 'number' | 'time' | 'date';
+  get(ctx: RuleContext): number | string | null;
 }
 
 export const FIELD_ACCESSORS: Record<ConditionField, FieldInfo> = {
+  priceRanking: { label: 'price ranking', unit: '', kind: 'number', get: (c) => c.priceRankingMatches ? 1 : null },
+  highestPredictedPrices: { label: 'highest predicted prices', unit: '', kind: 'number', get: (c) => c.highestPredictedPricesMatches ? 1 : null },
   batterySocPercent: {
     label: 'battery SOC',
     unit: '%',
@@ -95,29 +104,11 @@ export const FIELD_ACCESSORS: Record<ConditionField, FieldInfo> = {
     kind: 'number',
     get: (c) => c.effectiveExportPricePerKwh,
   },
-  importPriceRankDay: {
-    label: 'import price rank (day)',
+  date: {
+    label: 'date',
     unit: '',
-    kind: 'number',
-    get: (c) => c.derived.importPriceRankDay,
-  },
-  exportPriceRankDay: {
-    label: 'export price rank (day)',
-    unit: '',
-    kind: 'number',
-    get: (c) => c.derived.exportPriceRankDay,
-  },
-  importPriceRankRemainingDay: {
-    label: 'import price rank (remaining day)',
-    unit: '',
-    kind: 'number',
-    get: (c) => c.derived.importPriceRankRemainingDay,
-  },
-  exportPriceRankRemainingDay: {
-    label: 'export price rank (remaining day)',
-    unit: '',
-    kind: 'number',
-    get: (c) => c.derived.exportPriceRankRemainingDay,
+    kind: 'date',
+    get: (c) => c.row.date,
   },
   timeOfDay: {
     label: 'time of day',
@@ -137,28 +128,24 @@ export const FIELD_ACCESSORS: Record<ConditionField, FieldInfo> = {
     kind: 'number',
     get: (c) => toLocalMonthNumber(c.row.epochMs, c.timezone),
   },
-  gridImportKwh: {
-    label: 'grid import this interval',
-    unit: 'kWh',
-    kind: 'number',
-    get: (c) => c.row.gridImportKwh,
-  },
-  gridExportKwh: {
-    label: 'grid export this interval',
-    unit: 'kWh',
-    kind: 'number',
-    get: (c) => c.row.gridExportKwh,
-  },
   predictedHeatingCoolingKwh: {
     label: 'predicted heating/cooling',
     unit: 'kWh',
     kind: 'number',
-    get: (c) => c.row.predictedHeatingCoolingKwh,
+    get: (c) => c.row.predictedHvacEnergyKwh ?? c.row.predictedHeatingCoolingKwh,
   },
+  evPluggedIn: { label:'EV plugged in', unit:'', kind:'number', get:c=>c.evPluggedIn===undefined?null:Number(c.evPluggedIn) },
+  evSocPercent: { label:'EV SOC', unit:'%', kind:'number', get:c=>c.evSocPercent??null },
+  evRemainingRangeKm: { label:'EV remaining range', unit:'km', kind:'number', get:c=>c.evRemainingRangeKm??null },
+  evEnergyRequiredKwh: { label:'EV energy required', unit:'kWh', kind:'number', get:c=>c.evEnergyRequiredKwh??null },
+  siteImportHeadroomKw: { label:'site import headroom', unit:'kW', kind:'number', get:c=>c.siteImportHeadroomKw??null },
 };
 
 /** Normalise a condition value: "HH:mm" for time fields, number otherwise. */
-function conditionValue(field: FieldInfo, raw: number | string): number | null {
+type NormalizedConditionValue = number | string | null;
+
+function conditionValue(field: FieldInfo, raw: number | string): NormalizedConditionValue {
+  if (field.kind === 'date') return typeof raw === 'string' ? raw : String(raw);
   if (field.kind === 'time') {
     return typeof raw === 'string' ? parseTimeOfDay(raw) : raw;
   }
@@ -166,47 +153,72 @@ function conditionValue(field: FieldInfo, raw: number | string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function compareValues(actual: NormalizedConditionValue, expected: NormalizedConditionValue, operator: ConditionOperator): boolean {
+  if (actual === null || expected === null || typeof actual !== typeof expected) return false;
+  if (typeof actual === 'string' && typeof expected === 'string') {
+    switch (operator) {
+      case 'lt': return actual < expected;
+      case 'lte': return actual <= expected;
+      case 'gt': return actual > expected;
+      case 'gte': return actual >= expected;
+      case 'eq': return actual === expected;
+      case 'neq': return actual !== expected;
+      default: return false;
+    }
+  }
+  if (typeof actual === 'number' && typeof expected === 'number') {
+    switch (operator) {
+      case 'lt': return actual < expected;
+      case 'lte': return actual <= expected;
+      case 'gt': return actual > expected;
+      case 'gte': return actual >= expected;
+      case 'eq': return actual === expected;
+      case 'neq': return actual !== expected;
+      default: return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Evaluate one condition. A condition whose field value is unavailable
  * (null) never matches — rules must not fire on missing data.
  */
 export function evaluateCondition(condition: RuleCondition, ctx: RuleContext): boolean {
+  if (condition.field === 'priceRanking') { const matched=ctx.priceRankingMatches?.has(condition.id) ?? false; return condition.ranking?.status === 'out' ? !matched : matched; }
+  if (condition.field === 'highestPredictedPrices') { return ctx.highestPredictedPricesMatches?.has(condition.id) ?? false; }
   const field = FIELD_ACCESSORS[condition.field];
   if (!field) return false;
-  const actual = field.get(ctx);
-  if (actual === null || actual === undefined || Number.isNaN(actual)) return false;
+  const rawActual = field.get(ctx);
+  if (rawActual === null || rawActual === undefined || (typeof rawActual === 'number' && Number.isNaN(rawActual))) return false;
+  const actual = conditionValue(field, rawActual);
+  if (actual === null || (typeof actual === 'number' && Number.isNaN(actual))) return false;
 
   const v1 = conditionValue(field, condition.value);
 
   switch (condition.op) {
     case 'lt':
-      return v1 !== null && actual < v1;
     case 'lte':
-      return v1 !== null && actual <= v1;
     case 'gt':
-      return v1 !== null && actual > v1;
     case 'gte':
-      return v1 !== null && actual >= v1;
     case 'eq':
-      return v1 !== null && actual === v1;
     case 'neq':
-      return v1 !== null && actual !== v1;
+      return compareValues(actual, v1, condition.op);
     case 'between':
     case 'notBetween': {
       const v2 = condition.value2 !== null ? conditionValue(field, condition.value2) : null;
       if (v1 === null || v2 === null) return false;
       // Time windows may wrap midnight (22:00-06:00).
-      const inside =
-        field.kind === 'time' && v1 > v2
-          ? actual >= v1 || actual <= v2
-          : actual >= Math.min(v1, v2) && actual <= Math.max(v1, v2);
+      const inside = field.kind === 'time' && typeof actual === 'number' && typeof v1 === 'number' && typeof v2 === 'number' && v1 > v2
+        ? actual >= v1 || actual <= v2
+        : compareValues(actual, v1, 'gte') && compareValues(actual, v2, 'lte');
       return condition.op === 'between' ? inside : !inside;
     }
     case 'in':
     case 'notIn': {
       const values = (condition.values ?? [])
         .map((v) => conditionValue(field, v))
-        .filter((v): v is number => v !== null);
+        .filter((v): v is number | string => v !== null);
       const inside = values.includes(actual);
       return condition.op === 'in' ? inside : !inside;
     }
@@ -217,8 +229,15 @@ export function evaluateCondition(condition: RuleCondition, ctx: RuleContext): b
 
 /** All conditions must hold (AND semantics). */
 export function ruleMatches(rule: StrategyRule, ctx: RuleContext): boolean {
-  if (!rule.enabled) return false;
+  if (!rule.enabled || rule.validation?.valid === false) return false;
   return rule.conditions.every((c) => evaluateCondition(c, ctx));
+}
+
+export function endConditionsMatch(rule: StrategyRule, ctx: RuleContext): boolean {
+  const conditions = rule.endConditions ?? [];
+  if (!conditions.length) return false;
+  const results = conditions.map((condition) => evaluateCondition(condition, ctx));
+  return (rule.endConditionMode ?? 'any') === 'all' ? results.every(Boolean) : results.some(Boolean);
 }
 
 /**
@@ -252,17 +271,16 @@ export function selectRules(
   return selected;
 }
 
-const ACTION_GROUP: Record<RuleActionType, 'charge' | 'export' | 'hold' | 'flagExport' | 'flagCharge' | 'none'> = {
-  doNothing: 'none',
-  chargeFromGrid: 'charge',
-  chargeFromGridToSoc: 'charge',
-  chargeFromGridKwh: 'charge',
-  exportFromBattery: 'export',
-  exportToSoc: 'export',
-  exportKwh: 'export',
-  reserveBattery: 'hold',
-  disableExport: 'flagExport',
-  disableCharging: 'flagCharge',
+const ACTION_GROUP: Record<RuleActionType, 'charge' | 'export' | 'hold' | 'ev' | 'none'> = {
+  import: 'charge',
+  export: 'export',
+  general: 'none',
+  offGrid: 'hold',
+  chargeEv: 'ev',
+  pauseEvCharging: 'ev',
+  chargeEvAtPower: 'ev',
+  chargeEvFromSolarSurplus: 'ev',
+  chargeEvToSoc: 'ev',
 };
 
 /** Two actions can combine when they touch independent aspects of the battery. */
@@ -271,11 +289,8 @@ export function actionsCompatible(a: RuleActionType, b: RuleActionType): boolean
   const gb = ACTION_GROUP[b];
   if (ga === 'none' || gb === 'none') return true;
   if (ga === gb) return false;
-  const pair = new Set([ga, gb]);
-  // Conflicting combinations: charging while charging is disabled, exporting
-  // while export is disabled or the battery is reserved.
-  if (pair.has('charge') && pair.has('flagCharge')) return false;
-  if (pair.has('export') && (pair.has('flagExport') || pair.has('hold'))) return false;
+  // The four inverter states (charge/export/hold) are mutually exclusive site modes.
+  if (ga !== 'ev' && gb !== 'ev') return false;
   return true;
 }
 
@@ -297,19 +312,20 @@ const OP_LABELS: Record<ConditionOperator, string> = {
 };
 
 export const ACTION_LABELS: Record<RuleActionType, string> = {
-  doNothing: 'do nothing',
-  chargeFromGrid: 'charge from grid for this interval',
-  chargeFromGridToSoc: 'charge from grid until battery reaches target SOC',
-  chargeFromGridKwh: 'charge a fixed amount from the grid',
-  exportFromBattery: 'export from battery for this interval',
-  exportToSoc: 'export from battery down to target SOC',
-  exportKwh: 'export a fixed amount from the battery',
-  reserveBattery: 'hold the battery (no discharge)',
-  disableExport: 'disable battery export',
-  disableCharging: 'disable battery charging',
+  import: 'import from grid (charge battery)',
+  export: 'export to grid (discharge battery)',
+  general: 'general usage (standard self-consumption)',
+  offGrid: 'off grid / solar curtailment',
+  chargeEv: 'charge EV at maximum permitted power',
+  pauseEvCharging: 'pause EV charging',
+  chargeEvAtPower: 'charge EV at a specified power',
+  chargeEvFromSolarSurplus: 'charge EV from predicted solar surplus only',
+  chargeEvToSoc: 'charge EV to a target SOC',
 };
 
 export function describeCondition(condition: RuleCondition): string {
+  if (condition.field === 'priceRanking' && condition.ranking) { const r=condition.ranking; return `${r.priceType === 'import' ? 'Import' : 'Export'} price is ${r.status === 'out' ? 'not in' : 'in'} the ${r.direction} ${r.count} half-hour slots between ${r.startTime} and ${r.endTime}`; }
+  if (condition.field === 'highestPredictedPrices' && condition.highestPredictedPrices) { const h=condition.highestPredictedPrices; return `Highest ${h.count} predicted ${h.priceType} prices between ${h.startTime} and ${h.endTime} are all above $${h.price}/kWh`; }
   const field = FIELD_ACCESSORS[condition.field];
   const label = field?.label ?? condition.field;
   const unit = field?.unit ? ` ${field.unit}` : '';
@@ -325,14 +341,8 @@ export function describeCondition(condition: RuleCondition): string {
 
 export function describeAction(action: RuleAction): string {
   switch (action.type) {
-    case 'chargeFromGridToSoc':
-      return `charge from grid until ${action.targetSocPercent ?? '?'}% SOC`;
-    case 'exportToSoc':
-      return `export from battery down to ${action.targetSocPercent ?? '?'}% SOC`;
-    case 'chargeFromGridKwh':
-      return `charge ${action.kwh ?? '?'} kWh from the grid`;
-    case 'exportKwh':
-      return `export ${action.kwh ?? '?'} kWh from the battery`;
+    case 'chargeEvToSoc': return `charge EV until ${action.targetSocPercent ?? '?'}% SOC`;
+    case 'chargeEvAtPower': return `charge EV at ${action.powerKw ?? '?'} kW`;
     default:
       return ACTION_LABELS[action.type];
   }
@@ -343,5 +353,7 @@ export function describeRule(rule: StrategyRule): string {
     rule.conditions.length > 0
       ? rule.conditions.map(describeCondition).join(' AND ')
       : 'always';
-  return `When ${conditions}, then ${describeAction(rule.action)}.`;
+  const ends = rule.endConditions?.length ? ` until ${rule.endConditions.map(describeCondition).join((rule.endConditionMode ?? 'any') === 'all' ? ' AND ' : ' OR ')}` : '';
+  const duration = rule.maximumDurationMinutes ? ` (maximum ${rule.maximumDurationMinutes} minutes)` : '';
+  return `When ${conditions}, then ${describeAction(rule.action)}${ends}${duration}.`;
 }

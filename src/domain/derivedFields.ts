@@ -38,6 +38,8 @@ export interface StaticDerived {
   exportPriceRankRemainingDay: (number | null)[];
   /** Sum of future solar production (kWh) for the rest of each local day. */
   actualRemainingSolarTodayKwh: number[];
+  remainingPredictedLoadTodayKwh: number[];
+  remainingPredictedHvacTodayKwh: number[];
   isMorning: boolean[];
   isMiddayMode: boolean[];
   isAfternoonMode: boolean[];
@@ -114,6 +116,8 @@ export function precomputeStaticFields(
     importPriceRankRemainingDay: new Array(n).fill(null),
     exportPriceRankRemainingDay: new Array(n).fill(null),
     actualRemainingSolarTodayKwh: new Array(n).fill(0),
+    remainingPredictedLoadTodayKwh: new Array(n).fill(0),
+    remainingPredictedHvacTodayKwh: new Array(n).fill(0),
     isMorning: new Array(n).fill(false),
     isMiddayMode: new Array(n).fill(false),
     isAfternoonMode: new Array(n).fill(false),
@@ -130,11 +134,16 @@ export function precomputeStaticFields(
     rankRemainingDay(exportPrices, dayIndices, 'desc', s.exportPriceRankRemainingDay);
 
     // Remaining actual solar for the rest of the day (excludes this interval).
-    let acc = 0;
+    let acc = 0, loadAcc = 0, hvacAcc = 0;
     for (let k = dayIndices.length - 1; k >= 0; k--) {
       const i = dayIndices[k]!;
       s.actualRemainingSolarTodayKwh[i] = round(acc, 4);
-      acc += (rows[i]!.solarKw ?? 0) * INTERVAL_HOURS;
+      s.remainingPredictedLoadTodayKwh[i] = round(loadAcc, 4);
+      s.remainingPredictedHvacTodayKwh[i] = round(hvacAcc, 4);
+      acc += (rows[i]!.predictedSolarGenerationKw ?? rows[i]!.solarKw ?? 0) * INTERVAL_HOURS;
+      // Whole-site load is already inclusive of HVAC, so HVAC is exposed but not added twice.
+      loadAcc += (rows[i]!.underlyingHouseConsumptionKw ?? rows[i]!.houseLoadKw ?? 0) * INTERVAL_HOURS;
+      hvacAcc += rows[i]!.predictedHvacEnergyKwh ?? rows[i]!.predictedHeatingCoolingKwh ?? 0;
     }
   }
 
@@ -175,15 +184,19 @@ export function solarShortfall(args: {
   remainingSolarTodayKwh: number;
   solarForecastTomorrowKwh: number | null;
   predictedHvacKwh: number;
+  remainingExpectedLoadKwh?: number;
+  committedEvKwh?: number;
+  committedFlexibleLoadKwh?: number;
+  chargingEfficiency?: number;
   constants: SimulationConstants;
 }): number {
   const { socPercent, remainingSolarTodayKwh, solarForecastTomorrowKwh, predictedHvacKwh, constants } = args;
-  const remainingToFull = (100 - socPercent) * constants.socToKwhMultiplier;
+  const remainingToFull = Math.max(0, (100 - socPercent) * constants.socToKwhMultiplier) / Math.max(0.01,args.chargingEfficiency??1);
   const forecast =
     remainingSolarTodayKwh > 1
       ? remainingSolarTodayKwh
       : (solarForecastTomorrowKwh ?? remainingSolarTodayKwh);
-  return remainingToFull - forecast + predictedHvacKwh;
+  return remainingToFull + (args.remainingExpectedLoadKwh ?? predictedHvacKwh) + (args.committedEvKwh ?? 0) + (args.committedFlexibleLoadKwh ?? 0) - forecast;
 }
 
 /**
@@ -270,24 +283,11 @@ export function computeDerivedFields(
     remainingSolarTodayKwh,
     solarForecastTomorrowKwh: row.solarForecastTomorrowKwh,
     predictedHvacKwh,
+    remainingExpectedLoadKwh: staticDerived.remainingPredictedLoadTodayKwh[index]!,
     constants,
   });
 
-  const mode: 'morning' | 'midday' | 'afternoon' = staticDerived.isMorning[index]!
-    ? 'morning'
-    : staticDerived.isMiddayMode[index]!
-      ? 'midday'
-      : 'afternoon';
-
-  const spare = spareEnergy({
-    socPercent,
-    mode,
-    remainingSolarTodayKwh,
-    cappedOvernightUseKwh,
-    predictedHvacTodayKwh,
-    solarShortfallKwh: shortfall,
-    constants,
-  });
+  const spare = -shortfall;
 
   const budget = remainingEnergyBudget({
     socPercent,
@@ -328,5 +328,6 @@ export function computeDerivedFields(
     isMorning: staticDerived.isMorning[index]!,
     isMiddayMode: staticDerived.isMiddayMode[index]!,
     isAfternoonMode: staticDerived.isAfternoonMode[index]!,
+    forecastBalance:{horizon:`end of local day ${row.date}`,targetBatteryEnergyKwh:round(constants.batteryCapacityKwh,4),currentBatteryEnergyKwh:round(socKwh,4),batteryEnergyRequiredKwh:round(Math.max(0,constants.batteryCapacityKwh-socKwh),4),predictedSolarKwh:round(remainingSolarTodayKwh,4),predictedBaseLoadKwh:round(staticDerived.remainingPredictedLoadTodayKwh[index]!,4),predictedHvacKwh:round(staticDerived.remainingPredictedHvacTodayKwh[index]!,4),committedEvKwh:0,otherFlexibleLoadKwh:0,solarShortfallKwh:round(shortfall,4),spareEnergyKwh:round(-shortfall,4),sources:{solar:row.predictedSolarSource??'perfect_forecast_proxy',baseLoad:'measured whole-site load projection',hvac:row.predictedHvacSource??'unavailable',ev:'active commitments only; none',battery:'simulated state'}},
   };
 }

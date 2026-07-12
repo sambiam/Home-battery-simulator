@@ -68,7 +68,7 @@ function rule(partial: Partial<StrategyRule>): StrategyRule {
     enabled: true,
     priority: 10,
     conditions: [],
-    action: { type: 'doNothing', targetSocPercent: null, kwh: null },
+    action: { type: 'general', targetSocPercent: null },
     ...partial,
   };
 }
@@ -117,15 +117,21 @@ describe('evaluateCondition', () => {
     ).toBe(false);
   });
 
+  it('compares local calendar dates', () => {
+    const ctx = makeCtx();
+    expect(evaluateCondition(cond({ field: 'date', op: 'eq', value: '2025-06-01' }), ctx)).toBe(true);
+    expect(evaluateCondition(cond({ field: 'date', op: 'between', value: '2025-05-31', value2: '2025-06-02' }), ctx)).toBe(true);
+  });
+
   it('never matches when the field value is unavailable', () => {
     const ctx = makeCtx({ row: { importPricePerKwh: null } });
     expect(evaluateCondition(cond({ field: 'importPrice', op: 'lt', value: 999 }), ctx)).toBe(false);
   });
 
-  it('reads derived fields (ranks, spare energy, shortfall)', () => {
-    const ctx = makeCtx({ derived: { importPriceRankRemainingDay: 1, spareEnergyKwh: 5 } });
+  it('reads derived fields (remaining budget, spare energy, shortfall)', () => {
+    const ctx = makeCtx({ derived: { remainingEnergyBudgetKwh: 1, spareEnergyKwh: 5 } });
     expect(
-      evaluateCondition(cond({ field: 'importPriceRankRemainingDay', op: 'lte', value: 1 }), ctx),
+      evaluateCondition(cond({ field: 'remainingEnergyBudgetKwh', op: 'lte', value: 1 }), ctx),
     ).toBe(true);
     expect(evaluateCondition(cond({ field: 'spareEnergyKwh', op: 'gt', value: 3 }), ctx)).toBe(true);
   });
@@ -158,34 +164,33 @@ describe('ruleMatches / selectRules', () => {
     const charge = rule({
       id: 'charge',
       priority: 1,
-      action: { type: 'chargeFromGridToSoc', targetSocPercent: 90, kwh: null },
+      action: { type: 'import', targetSocPercent: null },
     });
-    const noExport = rule({
-      id: 'noExport',
+    const evCharge = rule({
+      id: 'evCharge',
       priority: 2,
-      action: { type: 'disableExport', targetSocPercent: null, kwh: null },
+      action: { type: 'chargeEv', targetSocPercent: null },
     });
     const charge2 = rule({
       id: 'charge2',
       priority: 3,
-      action: { type: 'chargeFromGrid', targetSocPercent: null, kwh: null },
+      action: { type: 'import', targetSocPercent: null },
     });
-    const selected = selectRules([charge, noExport, charge2], ctx, true);
-    expect(selected.map((r) => r.id)).toEqual(['charge', 'noExport']);
+    const selected = selectRules([charge, evCharge, charge2], ctx, true);
+    expect(selected.map((r) => r.id)).toEqual(['charge', 'evCharge']);
   });
 });
 
 describe('actionsCompatible', () => {
   it('rejects conflicting combinations', () => {
-    expect(actionsCompatible('chargeFromGrid', 'disableCharging')).toBe(false);
-    expect(actionsCompatible('exportKwh', 'disableExport')).toBe(false);
-    expect(actionsCompatible('exportKwh', 'reserveBattery')).toBe(false);
-    expect(actionsCompatible('chargeFromGrid', 'chargeFromGridKwh')).toBe(false);
+    expect(actionsCompatible('import', 'export')).toBe(false);
+    expect(actionsCompatible('import', 'offGrid')).toBe(false);
+    expect(actionsCompatible('export', 'offGrid')).toBe(false);
   });
 
   it('allows independent combinations', () => {
-    expect(actionsCompatible('chargeFromGrid', 'disableExport')).toBe(true);
-    expect(actionsCompatible('reserveBattery', 'disableCharging')).toBe(true);
+    expect(actionsCompatible('import', 'chargeEv')).toBe(true);
+    expect(actionsCompatible('general', 'export')).toBe(true);
   });
 });
 
@@ -194,12 +199,12 @@ describe('describeRule', () => {
     const r = rule({
       conditions: [
         cond({ field: 'solarShortfallKwh', op: 'gt', value: 0 }),
-        cond({ field: 'importPriceRankRemainingDay', op: 'lte', value: 1 }),
+        cond({ field: 'remainingEnergyBudgetKwh', op: 'lte', value: 1 }),
       ],
-      action: { type: 'chargeFromGridToSoc', targetSocPercent: 90, kwh: null },
+      action: { type: 'import', targetSocPercent: null },
     });
     expect(describeRule(r)).toBe(
-      'When solar shortfall is above 0 kWh AND import price rank (remaining day) is at most 1, then charge from grid until 90% SOC.',
+      'When solar shortfall is above 0 kWh AND remaining energy budget is at most 1 kWh, then import from grid (charge battery).',
     );
   });
 });

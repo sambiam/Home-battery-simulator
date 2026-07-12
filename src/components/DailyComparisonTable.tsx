@@ -5,6 +5,12 @@
  */
 import type { ComparisonTable } from '../domain/comparison';
 import { formatMoney } from '../domain/units';
+import { formatDisplayDate, formatDisplayMonth } from '../domain/time';
+
+/** Periods are either "YYYY-MM-DD" (daily) or "YYYY-MM" (monthly) comparison keys. */
+function formatPeriod(period: string): string {
+  return period.length === 7 ? formatDisplayMonth(period) : formatDisplayDate(period);
+}
 
 interface Props {
   table: ComparisonTable;
@@ -51,7 +57,7 @@ export default function DailyComparisonTable({
                   onSelectPeriod ? 'cursor-pointer hover:bg-blue-50' : ''
                 } ${row.period === selectedPeriod ? 'bg-blue-100' : highlighted ? 'bg-amber-50' : ''}`}
               >
-                <td className="px-3 py-1.5">{row.period}</td>
+                <td className="px-3 py-1.5">{formatPeriod(row.period)}</td>
                 {row.cells.map((cell, i) => (
                   <td key={i} className="px-3 py-1.5 text-right">
                     {cell.netCost === null ? '—' : formatMoney(cell.netCost)}

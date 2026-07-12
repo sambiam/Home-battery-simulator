@@ -9,6 +9,7 @@ import { createVersionMeta } from '../domain/versioning';
 import { parseWholesalePriceCsv, mergePricePoints } from '../domain/priceCsv';
 import { newId } from '../domain/units';
 import { useAppStore } from '../store/appStore';
+import { formatDisplayDateTime } from '../domain/time';
 
 const KIND_LABELS: Record<TariffKind, string> = {
   fixed: 'Fixed rate',
@@ -475,7 +476,7 @@ export default function TariffEditor() {
               <ul className="space-y-0.5">
                 {versions.map((v) => (
                   <li key={v.version}>
-                    v{v.version} — {new Date(v.createdAt).toLocaleString()}
+                    v{v.version} — {formatDisplayDateTime(v.createdAt)}
                     {v.locked ? ' · locked' : ''}
                     {v.notes ? ` · ${v.notes}` : ''}
                   </li>

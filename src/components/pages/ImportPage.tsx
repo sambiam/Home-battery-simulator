@@ -12,6 +12,7 @@ export default function ImportPage() {
   const activeRef = useAppStore((s) => s.activeDatasetRef);
   const selectDataset = useAppStore((s) => s.selectDataset);
   const removeDataset = useAppStore((s) => s.removeDataset);
+  const editDataset = useAppStore((s) => s.editDataset);
   const entityBatches = useAppStore((s) => s.entityBatches);
   const ensureEntityBatchesLoaded = useAppStore((s) => s.ensureEntityBatchesLoaded);
   const removeUploadBatch = useAppStore((s) => s.removeUploadBatch);
@@ -79,6 +80,13 @@ export default function ImportPage() {
                         Use
                       </button>
                     )}
+                    <button
+                      onClick={() => void editDataset({ id: d.id, version: d.version })}
+                      disabled={!!upload}
+                      className="rounded bg-stone-200 px-3 py-1 text-xs hover:bg-stone-300 disabled:opacity-50"
+                    >
+                      Edit
+                    </button>
                     <button
                       onClick={() => void removeDataset({ id: d.id, version: d.version })}
                       className="rounded bg-red-100 px-3 py-1 text-xs text-red-700 hover:bg-red-200"

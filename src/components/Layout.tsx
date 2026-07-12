@@ -2,12 +2,13 @@ import type { ReactNode } from 'react';
 import { useAppStore } from '../store/appStore';
 import Tabs from './Tabs';
 
-export type PageId = 'import' | 'tariffs' | 'strategies' | 'results' | 'compare';
+export type PageId = 'import' | 'tariffs' | 'strategies' | 'ev' | 'results' | 'compare';
 
 const PAGES: { id: PageId; label: string }[] = [
   { id: 'import', label: 'Data Import' },
   { id: 'tariffs', label: 'Tariffs' },
   { id: 'strategies', label: 'Strategies' },
+  { id: 'ev', label: 'EV Simulation' },
   { id: 'results', label: 'Results' },
   { id: 'compare', label: 'Compare' },
 ];

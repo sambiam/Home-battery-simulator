@@ -86,6 +86,34 @@ export function parseTimeOfDay(hhmm: string): number | null {
   return hours * 60 + minutes;
 }
 
+/** Display date as DD/MM/YY, in the given timezone if the input is an epoch ms. */
+export function formatDisplayDate(value: number | Date | string, timezone?: string): string {
+  const dt =
+    typeof value === 'number'
+      ? DateTime.fromMillis(value, timezone ? { zone: timezone } : undefined)
+      : typeof value === 'string'
+        ? DateTime.fromISO(value, timezone ? { zone: timezone } : undefined)
+        : DateTime.fromJSDate(value, timezone ? { zone: timezone } : undefined);
+  return dt.toFormat('dd/MM/yy');
+}
+
+/** Display date and time as "DD/MM/YY, HH:mm", in the given timezone if provided. */
+export function formatDisplayDateTime(value: number | Date | string, timezone?: string): string {
+  const dt =
+    typeof value === 'number'
+      ? DateTime.fromMillis(value, timezone ? { zone: timezone } : undefined)
+      : typeof value === 'string'
+        ? DateTime.fromISO(value, timezone ? { zone: timezone } : undefined)
+        : DateTime.fromJSDate(value, timezone ? { zone: timezone } : undefined);
+  return dt.toFormat('dd/MM/yy, HH:mm');
+}
+
+/** Display a "YYYY-MM" month key as "MM/YY". */
+export function formatDisplayMonth(monthKey: string): string {
+  const dt = DateTime.fromFormat(monthKey, 'yyyy-MM');
+  return dt.isValid ? dt.toFormat('MM/yy') : monthKey;
+}
+
 /** Minutes since local midnight for an instant. */
 export function minutesSinceMidnight(epochMs: number, timezone: string): number {
   const dt = DateTime.fromMillis(epochMs, { zone: timezone });

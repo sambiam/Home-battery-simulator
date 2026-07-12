@@ -3,12 +3,16 @@
  * constants, tariff selection, and the rule list.
  */
 import { useEffect, useState } from 'react';
-import type { Strategy } from '../domain/schema';
+import type { RuleActionType, Strategy } from '../domain/schema';
 import { createVersionMeta } from '../domain/versioning';
 import { newId } from '../domain/units';
 import { useAppStore } from '../store/appStore';
 import Tabs from './Tabs';
 import RuleBuilder from './RuleBuilder';
+import { moveRuleToPriority, normalizeRulePriorities, removeRuleAndNormalize } from '../domain/rulePriority';
+import { validateRules } from '../domain/automationValidation';
+import { describeRule } from '../domain/strategyEngine';
+const HOME_ACTIONS:RuleActionType[]=['import','export','general','offGrid'];
 
 function Num({
   label,
@@ -82,6 +86,9 @@ export default function StrategyEditor() {
       </div>
     );
   }
+  const validatedRules = validateRules(draft.rules);
+  const structuralErrors = validatedRules.flatMap(r=>r.validation?.reasons.map(reason=>`${r.name}: ${reason}`)??[]);
+  const readOnly = !!draft.archived;
 
   return (
     <div className="space-y-5">
@@ -89,7 +96,7 @@ export default function StrategyEditor() {
         tabs={strategies.map((s) => ({
           id: s.id,
           label: s.name,
-          badge: `v${s.version}${s.locked ? ' 🔒' : ''}`,
+          badge: `v${s.version}${s.locked ? ' 🔒' : ''}${s.archived ? ' 🗄 archived' : ''}`,
         }))}
         activeId={active?.id ?? null}
         onSelect={setActiveId}
@@ -97,21 +104,31 @@ export default function StrategyEditor() {
         addLabel="New strategy"
       />
 
+      {readOnly && (
+        <p className="rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          This strategy was archived because it uses automation rules from before the rule format was
+          simplified (removed conditions or actions). It is kept read-only for reference — build a new
+          strategy using the current 4-action rule format to replace it.
+        </p>
+      )}
+
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-sm">
           <span className="mb-1 block text-stone-500">Strategy name</span>
           <input
             value={draft.name}
+            disabled={readOnly}
             onChange={(e) => patch({ name: e.target.value })}
-            className="w-64 rounded border border-stone-300 px-3 py-1.5"
+            className="w-64 rounded border border-stone-300 px-3 py-1.5 disabled:bg-stone-100"
           />
         </label>
         <label className="text-sm">
           <span className="mb-1 block text-stone-500">Tariff</span>
           <select
             value={draft.tariffId}
+            disabled={readOnly}
             onChange={(e) => patch({ tariffId: e.target.value, tariffVersion: null })}
-            className="rounded border border-stone-300 px-2 py-1.5"
+            className="rounded border border-stone-300 px-2 py-1.5 disabled:bg-stone-100"
           >
             {tariffs.map((t) => (
               <option key={t.id} value={t.id}>
@@ -124,8 +141,9 @@ export default function StrategyEditor() {
           <span className="mb-1 block text-stone-500">Mode</span>
           <select
             value={draft.mode}
+            disabled={readOnly}
             onChange={(e) => patch({ mode: e.target.value as Strategy['mode'] })}
-            className="rounded border border-stone-300 px-2 py-1.5"
+            className="rounded border border-stone-300 px-2 py-1.5 disabled:bg-stone-100"
           >
             <option value="simulated">Simulated battery + rules</option>
             <option value="recorded">Baseline (replay recorded flows)</option>
@@ -135,6 +153,7 @@ export default function StrategyEditor() {
           <input
             type="checkbox"
             checked={draft.combineCompatibleRules}
+            disabled={readOnly}
             onChange={(e) => patch({ combineCompatibleRules: e.target.checked })}
           />
           Combine compatible rules in one interval
@@ -164,12 +183,15 @@ export default function StrategyEditor() {
             <h3 className="mb-2 text-sm font-semibold">Battery</h3>
             <div className="flex flex-wrap gap-3">
               <Num label="Capacity (kWh)" value={draft.battery.capacityKwh} onChange={(v) => patch({ battery: { ...draft.battery, capacityKwh: v } })} />
+              <Num label="Starting SOC (%)" value={draft.battery.startingSocPercent ?? 50} onChange={(v) => patch({ battery: { ...draft.battery, startingSocPercent: v } })} />
               <Num label="Min SOC (%)" value={draft.battery.minSocPercent} onChange={(v) => patch({ battery: { ...draft.battery, minSocPercent: v } })} />
               <Num label="Max SOC (%)" value={draft.battery.maxSocPercent} onChange={(v) => patch({ battery: { ...draft.battery, maxSocPercent: v } })} />
               <Num label="Charge power (kW)" value={draft.battery.chargePowerKw} onChange={(v) => patch({ battery: { ...draft.battery, chargePowerKw: v } })} />
               <Num label="Discharge power (kW)" value={draft.battery.dischargePowerKw} onChange={(v) => patch({ battery: { ...draft.battery, dischargePowerKw: v } })} />
               <Num label="Round-trip efficiency (0-1)" step={0.01} value={draft.battery.roundTripEfficiency} onChange={(v) => patch({ battery: { ...draft.battery, roundTripEfficiency: v } })} />
               <Num label="Reserve (kWh)" value={draft.battery.reserveKwh} onChange={(v) => patch({ battery: { ...draft.battery, reserveKwh: v } })} title="Exports and self-consumption never take the battery below this." />
+              <Num label="Site import limit (kW)" value={draft.battery.siteImportLimitKw ?? 20} onChange={(v) => patch({ battery: { ...draft.battery, siteImportLimitKw: v } })} />
+              <Num label="Site export limit (kW)" value={draft.battery.siteExportLimitKw ?? 20} onChange={(v) => patch({ battery: { ...draft.battery, siteExportLimitKw: v } })} />
             </div>
           </section>
 
@@ -218,31 +240,43 @@ export default function StrategyEditor() {
                         id: newId('r'),
                         name: `Rule ${draft.rules.length + 1}`,
                         enabled: true,
-                        priority: (draft.rules[draft.rules.length - 1]?.priority ?? 0) + 10,
+                        priority: draft.rules.length + 1,
                         conditions: [],
-                        action: { type: 'doNothing', targetSocPercent: null, kwh: null },
+                        action: { type: 'general', targetSocPercent: null },
                       },
                     ],
                   })
                 }
-                className="rounded bg-stone-200 px-3 py-1 text-xs hover:bg-stone-300"
+                disabled={readOnly}
+                className="rounded bg-stone-200 px-3 py-1 text-xs hover:bg-stone-300 disabled:opacity-40"
               >
                 + Add rule
               </button>
             </div>
             <div className="space-y-3">
-              {[...draft.rules]
-                .sort((a, b) => a.priority - b.priority)
-                .map((rule) => (
-                  <RuleBuilder
-                    key={rule.id}
-                    rule={rule}
-                    onChange={(updated) =>
-                      patch({ rules: draft.rules.map((r) => (r.id === updated.id ? updated : r)) })
-                    }
-                    onDelete={() => patch({ rules: draft.rules.filter((r) => r.id !== rule.id) })}
-                  />
-                ))}
+              {readOnly
+                ? [...draft.rules]
+                    .sort((a, b) => a.priority - b.priority)
+                    .map((rule) => (
+                      <p key={rule.id} className="rounded-lg border border-stone-200 bg-stone-50 p-3 text-xs italic text-stone-600">
+                        {rule.name}: {describeRule(rule)}
+                      </p>
+                    ))
+                : [...draft.rules]
+                    .sort((a, b) => a.priority - b.priority)
+                    .map((rule) => (
+                      <RuleBuilder
+                        key={rule.id}
+                        rule={rule}
+                        allowedActions={HOME_ACTIONS}
+                        ruleCount={draft.rules.length}
+                        onPriorityChange={(priority) => patch({ rules: moveRuleToPriority(draft.rules, rule.id, priority) })}
+                        onChange={(updated) =>
+                          patch({ rules: draft.rules.map((r) => (r.id === updated.id ? updated : r)) })
+                        }
+                        onDelete={() => patch({ rules: removeRuleAndNormalize(draft.rules, rule.id) })}
+                      />
+                    ))}
               {draft.rules.length === 0 && (
                 <p className="text-xs text-stone-500">
                   No rules — the battery will simply self-consume (charge from excess solar, discharge to
@@ -255,6 +289,7 @@ export default function StrategyEditor() {
       )}
 
       <div className="flex items-end gap-3 border-t border-stone-200 pt-4">
+        {structuralErrors.length>0&&<div className="w-full text-xs text-red-600">{structuralErrors.map(e=><div key={e}>{e}</div>)}</div>}
         <label className="grow text-sm">
           <span className="mb-1 block text-stone-500">Change notes</span>
           <input
@@ -265,8 +300,9 @@ export default function StrategyEditor() {
           />
         </label>
         <button
-          onClick={() => void saveStrategy(draft, changeNotes || undefined)}
-          className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
+          disabled={structuralErrors.length>0||readOnly}
+          onClick={() => void saveStrategy({ ...draft, rules: normalizeRulePriorities(validatedRules) }, changeNotes || undefined)}
+          className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-40"
         >
           {draft.locked ? 'Save as new version' : 'Save'}
         </button>

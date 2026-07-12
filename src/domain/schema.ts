@@ -111,6 +111,7 @@ export interface DerivedFields {
   isMorning: boolean;
   isMiddayMode: boolean;
   isAfternoonMode: boolean;
+  forecastBalance?: { horizon:string; targetBatteryEnergyKwh:number; currentBatteryEnergyKwh:number; batteryEnergyRequiredKwh:number; predictedSolarKwh:number; predictedBaseLoadKwh:number; predictedHvacKwh:number; committedEvKwh:number; otherFlexibleLoadKwh:number; solarShortfallKwh:number; spareEnergyKwh:number; sources:Record<string,string> };
 }
 
 /**
@@ -127,12 +128,29 @@ export interface IntervalRow {
   date: string;
   /** Index of this interval within its local day (0-47 on normal days). */
   intervalIndex: number;
+  localTime?: string;
+  weekday?: number;
+  month?: number;
+  predictedImportPricePerKwh?: number | null;
+  predictedExportPricePerKwh?: number | null;
   houseLoadKw: number | null;
   solarKw: number | null;
+  /** Explicit canonical aliases; populated during dataset construction/migration. */
+  actualSolarGenerationKw?: number | null;
+  predictedSolarGenerationKw?: number | null;
+  predictedSolarSource?: 'uploaded_forecast' | 'perfect_forecast_proxy' | 'unavailable';
+  underlyingHouseConsumptionKw?: number | null;
+  actualHvacPowerKw?: number | null;
+  predictedHvacEnergyKwh?: number | null;
+  predictedHvacNext30MinutesKwh?: number | null;
+  predictedHvacRemainingHorizonKwh?: number | null;
+  predictedHvacSource?: 'uploaded_forecast' | 'perfect_forecast_proxy' | 'unavailable';
   batterySocPercent: number | null;
   batteryPowerKw: number | null;
   gridImportKwh: number;
   gridExportKwh: number;
+  gridImportPowerKw?: number;
+  gridExportPowerKw?: number;
   importPricePerKwh: number | null;
   exportPricePerKwh: number | null;
   solarForecastRemainingKwh: number | null;
@@ -162,6 +180,7 @@ export type StandardField =
   | 'solarForecastTodayKwh'
   | 'solarForecastTomorrowKwh'
   | 'predictedHeatingCoolingKwh'
+  | 'actualHvacPowerKw'
   | 'predictedHeatingCoolingTodayKwh'
   | 'predictedHeatingCoolingSolarHoursKwh'
   | 'evBatteryLevelPercent';
@@ -356,6 +375,7 @@ export type Tariff = FixedTariff | TimeOfUseTariff | TieredTariff | WholesaleTar
 
 export interface BatterySettings {
   capacityKwh: number;
+  startingSocPercent?: number;
   minSocPercent: number;
   maxSocPercent: number;
   chargePowerKw: number;
@@ -363,16 +383,21 @@ export interface BatterySettings {
   /** 0-1, applied as sqrt on charge and sqrt on discharge. */
   roundTripEfficiency: number;
   reserveKwh: number;
+  siteImportLimitKw?: number;
+  siteExportLimitKw?: number;
 }
 
 export const DEFAULT_BATTERY: BatterySettings = {
   capacityKwh: 32,
+  startingSocPercent: 50,
   minSocPercent: 5,
   maxSocPercent: 100,
   chargePowerKw: 10,
   dischargePowerKw: 10,
   roundTripEfficiency: 0.9,
   reserveKwh: 3.2,
+  siteImportLimitKw: 20,
+  siteExportLimitKw: 20,
 };
 
 /**
@@ -381,6 +406,8 @@ export const DEFAULT_BATTERY: BatterySettings = {
  * builder UI and summaries pick it up automatically.
  */
 export type ConditionField =
+  | 'priceRanking'
+  | 'highestPredictedPrices'
   | 'batterySocPercent'
   | 'batteryKwh'
   | 'solarRemainingTodayKwh'
@@ -390,16 +417,16 @@ export type ConditionField =
   | 'remainingEnergyBudgetKwh'
   | 'importPrice'
   | 'exportPrice'
-  | 'importPriceRankDay'
-  | 'exportPriceRankDay'
-  | 'importPriceRankRemainingDay'
-  | 'exportPriceRankRemainingDay'
+  | 'date'
   | 'timeOfDay'
   | 'dayOfWeek'
   | 'month'
-  | 'gridImportKwh'
-  | 'gridExportKwh'
-  | 'predictedHeatingCoolingKwh';
+  | 'predictedHeatingCoolingKwh'
+  | 'evPluggedIn'
+  | 'evSocPercent'
+  | 'evRemainingRangeKm'
+  | 'evEnergyRequiredKwh'
+  | 'siteImportHeadroomKw';
 
 export type ConditionOperator =
   | 'lt'
@@ -423,26 +450,32 @@ export interface RuleCondition {
   value2: number | string | null;
   /** Value set for in/notIn. */
   values: (number | string)[] | null;
+  ranking?: { priceType: 'import' | 'export'; direction: 'top' | 'bottom'; count: number; startTime: string; endTime: string; status?: 'in' | 'out' };
+  /** For the highestPredictedPrices field: bottom of the top N predicted prices in the window must clear `price`. */
+  highestPredictedPrices?: { priceType: 'import' | 'export'; count: number; startTime: string; endTime: string; price: number };
 }
 
+/**
+ * The four inverter states (import/export/general/offGrid) plus the EV
+ * charging actions, which are evaluated by a separate rule list.
+ */
 export type RuleActionType =
-  | 'doNothing'
-  | 'chargeFromGrid'
-  | 'chargeFromGridToSoc'
-  | 'chargeFromGridKwh'
-  | 'exportFromBattery'
-  | 'exportToSoc'
-  | 'exportKwh'
-  | 'reserveBattery'
-  | 'disableExport'
-  | 'disableCharging';
+  | 'import'
+  | 'export'
+  | 'general'
+  | 'offGrid'
+  | 'chargeEv'
+  | 'pauseEvCharging'
+  | 'chargeEvAtPower'
+  | 'chargeEvFromSolarSurplus'
+  | 'chargeEvToSoc';
 
 export interface RuleAction {
   type: RuleActionType;
-  /** For chargeFromGridToSoc / exportToSoc. */
+  /** For chargeEvToSoc. */
   targetSocPercent: number | null;
-  /** For chargeFromGridKwh / exportKwh. */
-  kwh: number | null;
+  /** For chargeEvAtPower. */
+  powerKw?: number | null;
 }
 
 export interface StrategyRule {
@@ -453,10 +486,17 @@ export interface StrategyRule {
   priority: number;
   /** All conditions must hold (AND). */
   conditions: RuleCondition[];
+  /** Conditions which stop an already active rule. Legacy rules omit this. */
+  endConditions?: RuleCondition[];
+  endConditionMode?: 'any' | 'all';
+  maximumDurationMinutes?: number | null;
+  /** Invalid migrated rules remain visible but cannot execute. */
+  validation?: { valid: boolean; reasons: string[] };
   action: RuleAction;
 }
 
 export interface Strategy extends VersionMeta {
+  schemaVersion?: number;
   tariffId: string;
   /** Pinned tariff version; null means "latest at run time". */
   tariffVersion: number | null;
@@ -473,7 +513,27 @@ export interface Strategy extends VersionMeta {
    */
   combineCompatibleRules: boolean;
   constants: SimulationConstants;
+  ev?: EvConfiguration;
+  /** Set by migration when the strategy contains rules using removed condition fields or action types. Read-only until duplicated/rebuilt. */
+  archived?: boolean;
 }
+
+export interface PluggedInRange { startTime: string; endTime: string }
+export interface EvConfiguration {
+  enabled: boolean;
+  ratedRangeKm: number;
+  usableCapacityKwh: number;
+  maximumChargingPowerKw: number;
+  startingSocPercent: number;
+  minimumReserveSocPercent: number;
+  desiredDepartureSocPercent: number;
+  weekdayDistanceKm: number;
+  weekendDistanceKm: number;
+  pluggedInSchedule: Record<number, PluggedInRange[]>;
+  rules: StrategyRule[];
+}
+export const EV_CHARGING_EFFICIENCY = 0.9;
+export const DEFAULT_EV_CONFIGURATION: EvConfiguration = { enabled:false, ratedRangeKm:400, usableCapacityKwh:60, maximumChargingPowerKw:7, startingSocPercent:50, minimumReserveSocPercent:10, desiredDepartureSocPercent:80, weekdayDistanceKm:30, weekendDistanceKm:20, pluggedInSchedule:{1:[{startTime:'18:00',endTime:'07:00'}],2:[{startTime:'18:00',endTime:'07:00'}],3:[{startTime:'18:00',endTime:'07:00'}],4:[{startTime:'18:00',endTime:'07:00'}],5:[{startTime:'18:00',endTime:'07:00'}],6:[{startTime:'18:00',endTime:'09:00'}],7:[{startTime:'18:00',endTime:'09:00'}]}, rules:[] };
 
 // ---------------------------------------------------------------------------
 // Simulation results
@@ -491,18 +551,43 @@ export interface SimulatedInterval {
   simulatedGridExportKwh: number;
   houseLoadKw: number | null;
   solarKw: number | null;
+  predictedHvacEnergyKwh?: number | null;
+  evEnabled?: boolean;
+  evPluggedIn?: boolean;
+  evSocStartPercent?: number | null;
+  evSocEndPercent?: number | null;
+  evRemainingRangeKm?: number | null;
+  evChargingSupplyKwh?: number;
+  evBatteryEnergyAddedKwh?: number;
+  evChargingLossKwh?: number;
+  evChargingFromSolarKwh?: number;
+  evChargingFromGridKwh?: number;
+  evDrivingEnergyKwh?: number;
+  evUnmetDrivingEnergyKwh?: number;
   batterySocStartPercent: number;
   batterySocEndPercent: number;
   actionType: string;
+  operatingMode?: 'exporting' | 'importing' | 'general' | 'offGrid' | 'recorded';
   actionKwh: number;
   triggeredRuleId: string | null;
   triggeredRuleName: string | null;
+  automationTrace?: AutomationIntervalTrace;
   importPricePerKwh: number;
   exportPricePerKwh: number;
   importCost: number;
   exportRevenue: number;
   netCost: number;
   derived: DerivedFields;
+}
+
+export interface AutomationIntervalTrace {
+  qualifyingRuleIds: string[];
+  selectedRuleId: string | null;
+  startReason: string | null;
+  endReason: string | null;
+  displacedRuleIds: string[];
+  physicalLimit: string | null;
+  evaluations: Array<{ conditionId: string; field: ConditionField; value: number | string | null; unit: string; available: boolean; passed: boolean; source: string; perfectForecastProxy: boolean }>;
 }
 
 export interface DailySummary {
@@ -559,5 +644,7 @@ export interface SimulationResult {
     exportRevenue: number;
     supplyCharge: number;
     netCost: number;
+    batteryThroughputKwh?: number; predictedHvacEnergyKwh?: number; evChargingEnergyKwh?: number; evChargingLossKwh?: number; evChargingFromSolarKwh?: number; evChargingFromGridKwh?: number; evDrivingEnergyKwh?: number; evUnmetDrivingEnergyKwh?: number; evDepartureTargetFailures?: number; automationActivations?: number; invalidConditionEvents?: number; peakImportKw?: number; peakExportKw?: number;
+    solarGenerationKwh?:number; solarSelfConsumedKwh?:number; solarExportedKwh?:number; solarCurtailedKwh?:number; batteryMinimumSocPercent?:number; batteryMaximumSocPercent?:number; evChargingCost?:number; hvacFromSolarKwh?:number; hvacFromBatteryKwh?:number; hvacFromGridKwh?:number;
   };
 }

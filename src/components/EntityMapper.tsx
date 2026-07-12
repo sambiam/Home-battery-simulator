@@ -8,6 +8,7 @@ import type { StandardField } from '../domain/schema';
 import { useAppStore } from '../store/appStore';
 import { DEFAULT_DATASET_NAME } from '../data/defaultDataset';
 import WarningList from './WarningList';
+import FileUpload from './FileUpload';
 
 export default function EntityMapper() {
   const upload = useAppStore((s) => s.upload);
@@ -18,7 +19,10 @@ export default function EntityMapper() {
   const building = useAppStore((s) => s.building);
   const timezone = useAppStore((s) => s.timezone);
   const setTimezone = useAppStore((s) => s.setTimezone);
-  const [name, setName] = useState(upload?.isDefault ? DEFAULT_DATASET_NAME : '');
+  const [name, setName] = useState(
+    upload?.isDefault ? DEFAULT_DATASET_NAME : (upload?.editingName ?? ''),
+  );
+  const [showAddFiles, setShowAddFiles] = useState(false);
 
   // Group the full entity pool by source so the dropdown can offer this
   // upload's own entities, any previously uploaded ones, and the default
@@ -49,6 +53,7 @@ export default function EntityMapper() {
 
   if (!upload) return null;
   const { mapping, stats } = upload;
+  const isEditing = Boolean(upload.editingRef);
 
   const assign = (field: StandardField, entityKey: string) => {
     const assignments = { ...mapping.assignments };
@@ -63,8 +68,28 @@ export default function EntityMapper() {
 
   return (
     <div className="space-y-6">
+      {isEditing && (
+        <div className="rounded border border-blue-200 bg-blue-50 px-4 py-2 text-sm text-blue-900">
+          Editing <span className="font-medium">{upload.editingName}</span>. Change field mappings below,
+          or add more files to bring in additional entities, then save.
+        </div>
+      )}
+
       <section>
-        <h3 className="mb-2 text-lg font-semibold">Entities found ({stats.length})</h3>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h3 className="text-lg font-semibold">Entities found ({stats.length})</h3>
+          <button
+            onClick={() => setShowAddFiles((v) => !v)}
+            className="text-sm text-blue-700 underline"
+          >
+            {showAddFiles ? 'Cancel' : '+ Add more files'}
+          </button>
+        </div>
+        {showAddFiles && (
+          <div className="mb-4 rounded border border-stone-200 p-4">
+            <FileUpload />
+          </div>
+        )}
         <div className="max-h-64 overflow-auto rounded border border-stone-200">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-stone-100 text-stone-500">
@@ -205,10 +230,10 @@ export default function EntityMapper() {
           disabled={building}
           className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
         >
-          {building ? 'Resampling to 30-minute grid…' : 'Build dataset'}
+          {building ? 'Resampling to 30-minute grid…' : isEditing ? 'Save changes' : 'Build dataset'}
         </button>
         <button onClick={() => void clearUpload()} className="text-sm text-stone-500 underline">
-          Discard upload
+          {isEditing ? 'Discard changes' : 'Discard upload'}
         </button>
       </section>
     </div>

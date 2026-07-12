@@ -2,6 +2,7 @@
 import type { SimulationResult } from '../domain/schema';
 import { bestWorstDays } from '../domain/comparison';
 import { formatMoney } from '../domain/units';
+import { formatDisplayDate, formatDisplayDateTime, formatDisplayMonth } from '../domain/time';
 import WarningList from './WarningList';
 
 function StatTile({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -23,7 +24,7 @@ export default function ResultsSummary({ result }: { result: SimulationResult })
       <div className="text-xs text-stone-500">
         {result.strategySnapshot.name} v{result.strategyRef.version} · {result.tariffSnapshot.name} v
         {result.tariffRef.version} · dataset v{result.datasetRef.version} · engine {result.engineVersion} ·
-        run {new Date(result.runAt).toLocaleString()}
+        run {formatDisplayDateTime(result.runAt)}
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -32,6 +33,19 @@ export default function ResultsSummary({ result }: { result: SimulationResult })
         <StatTile label="Export revenue" value={formatMoney(totals.exportRevenue)} sub={`${totals.exportKwh.toFixed(1)} kWh`} />
         <StatTile label="Supply charge" value={formatMoney(totals.supplyCharge)} />
         <StatTile label="Days simulated" value={String(result.daily.length)} />
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatTile label="Battery throughput" value={`${(totals.batteryThroughputKwh??0).toFixed(1)} kWh`} />
+        <StatTile label="Battery SOC range" value={`${(totals.batteryMinimumSocPercent??0).toFixed(0)}–${(totals.batteryMaximumSocPercent??0).toFixed(0)}%`} />
+        <StatTile label="Solar generation" value={`${(totals.solarGenerationKwh??0).toFixed(1)} kWh`} sub={`${(totals.solarSelfConsumedKwh??0).toFixed(1)} self-consumed · ${(totals.solarExportedKwh??0).toFixed(1)} exported`} />
+        <StatTile label="Peak grid import / export" value={`${(totals.peakImportKw??0).toFixed(1)} / ${(totals.peakExportKw??0).toFixed(1)} kW`} />
+        <StatTile label="Predicted HVAC energy" value={`${(totals.predictedHvacEnergyKwh??0).toFixed(1)} kWh`} sub="Perfect forecast proxy where mapped" />
+        <StatTile label="Automation activations" value={String(totals.automationActivations??0)} sub={`${totals.invalidConditionEvents??0} unavailable condition evaluations`} />
+        <StatTile label="EV simulation" value={result.strategySnapshot.ev?.enabled?'Enabled':'Disabled'} />
+        <StatTile label="EV battery energy added" value={`${(totals.evChargingEnergyKwh??0).toFixed(1)} kWh`} sub={`${(totals.evChargingLossKwh??0).toFixed(1)} kWh charging losses`} />
+        <StatTile label="HVAC supply" value={`${(totals.hvacFromSolarKwh??0).toFixed(1)} solar / ${(totals.hvacFromBatteryKwh??0).toFixed(1)} battery / ${(totals.hvacFromGridKwh??0).toFixed(1)} grid kWh`} />
+        <StatTile label="EV supply source" value={`${(totals.evChargingFromSolarKwh??0).toFixed(1)} solar / ${(totals.evChargingFromGridKwh??0).toFixed(1)} grid kWh`} sub={`Charging cost ${formatMoney(totals.evChargingCost??0)}`} />
+        <StatTile label="EV readiness" value={`${totals.evDepartureTargetFailures??0} target failures`} sub={`${(totals.evUnmetDrivingEnergyKwh??0).toFixed(1)} kWh unmet driving`} />
       </div>
 
       <WarningList warnings={result.warnings} />
@@ -55,7 +69,7 @@ export default function ResultsSummary({ result }: { result: SimulationResult })
           <tbody>
             {result.monthly.map((m) => (
               <tr key={m.month} className="border-t border-stone-100 tabular-nums">
-                <td className="px-3 py-1.5">{m.month}</td>
+                <td className="px-3 py-1.5">{formatDisplayMonth(m.month)}</td>
                 <td className="px-3 py-1.5 text-right">{m.importKwh.toFixed(1)}</td>
                 <td className="px-3 py-1.5 text-right">{m.exportKwh.toFixed(1)}</td>
                 <td className="px-3 py-1.5 text-right">{formatMoney(m.importCost)}</td>
@@ -76,7 +90,7 @@ export default function ResultsSummary({ result }: { result: SimulationResult })
           <ul className="space-y-1 text-xs tabular-nums">
             {best.map((d) => (
               <li key={d.date} className="flex justify-between rounded bg-stone-50 px-3 py-1">
-                <span>{d.date}</span>
+                <span>{formatDisplayDate(d.date)}</span>
                 <span>{formatMoney(d.netCost)}</span>
               </li>
             ))}
@@ -87,7 +101,7 @@ export default function ResultsSummary({ result }: { result: SimulationResult })
           <ul className="space-y-1 text-xs tabular-nums">
             {worst.map((d) => (
               <li key={d.date} className="flex justify-between rounded bg-stone-50 px-3 py-1">
-                <span>{d.date}</span>
+                <span>{formatDisplayDate(d.date)}</span>
                 <span>{formatMoney(d.netCost)}</span>
               </li>
             ))}

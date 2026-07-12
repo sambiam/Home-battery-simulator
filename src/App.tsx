@@ -6,6 +6,7 @@ import StrategyEditor from './components/StrategyEditor';
 import ResultsPage from './components/pages/ResultsPage';
 import ComparePage from './components/pages/ComparePage';
 import { useAppStore } from './store/appStore';
+import EvPage from './components/pages/EvPage';
 
 export default function App() {
   const [page, setPage] = useState<PageId>('import');
@@ -26,6 +27,8 @@ export default function App() {
         <TariffEditor />
       ) : page === 'strategies' ? (
         <StrategyEditor />
+      ) : page === 'ev' ? (
+        <EvPage />
       ) : page === 'results' ? (
         <ResultsPage />
       ) : (

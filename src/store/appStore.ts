@@ -13,12 +13,14 @@ import type {
   SimulationResult,
   Strategy,
   Tariff,
+  VersionMeta,
   VersionRef,
 } from '../domain/schema';
 import { versionKey } from '../domain/schema';
 import { normalizeTariff } from '../domain/tariffMigration';
+import { normalizeStrategy } from '../domain/strategyMigration';
 import { autoDetectMapping, buildEntityPool, mergeMappings, pruneMapping } from '../domain/entityMapping';
-import { DEFAULT_TIMEZONE } from '../domain/time';
+import { DEFAULT_TIMEZONE, formatDisplayDate } from '../domain/time';
 import {
   DEFAULT_BATCH_ID,
   DEFAULT_DATASET_FILE_NAME,
@@ -56,6 +58,10 @@ export interface UploadState {
   mapping: EntityMapping;
   /** True when this upload came from the bundled sample dataset, not a user file. */
   isDefault: boolean;
+  /** Set when this upload is re-mapping an existing saved dataset rather than building a new one. */
+  editingRef?: VersionRef;
+  /** The dataset's name at the start of editing, used to prefill the name field. */
+  editingName?: string;
 }
 
 /** Build the mapping for a batch that's about to become the active upload, folding in any previous in-progress choices. */
@@ -110,6 +116,7 @@ interface AppState {
   buildDataset(name: string): Promise<void>;
   selectDataset(ref: VersionRef): Promise<void>;
   removeDataset(ref: VersionRef): Promise<void>;
+  editDataset(ref: VersionRef): Promise<void>;
 
   saveTariff(tariff: Tariff, changeNotes?: string): Promise<void>;
   duplicateTariff(tariff: Tariff): Promise<void>;
@@ -124,17 +131,19 @@ interface AppState {
   runStrategy(strategyId: string): Promise<void>;
   runAllStrategies(): Promise<void>;
   removeSimulation(simulationId: string): Promise<void>;
+  purgeOldRuns(): Promise<void>;
   getIntervals(simulationId: string): Promise<SimulatedInterval[] | null>;
 }
 
 async function refreshEntities(set: (partial: Partial<AppState>) => void): Promise<void> {
-  const [rawTariffs, strategies, datasets, simulations] = await Promise.all([
+  const [rawTariffs, rawStrategies, datasets, simulations] = await Promise.all([
     latestVersions(db.tariffs),
     latestVersions(db.strategies),
     latestVersions(db.datasets),
     db.simulations.orderBy('runAt').reverse().toArray(),
   ]);
   const tariffs = rawTariffs.map(normalizeTariff);
+  const strategies = rawStrategies.map(normalizeStrategy);
   tariffs.sort((a, b) => a.name.localeCompare(b.name));
   strategies.sort((a, b) => a.name.localeCompare(b.name));
   datasets.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -283,18 +292,26 @@ export const useAppStore = create<AppState>((set, get) => ({
         await saveUploadBatch({ batchId, label, createdAt, files });
       }
       const entityBatches = [...get().entityBatches.filter((b) => b.batchId !== batchId), batch];
-      const mapping = deriveMapping(entityBatches, batchId, get().upload?.mapping);
+      const previousUpload = get().upload;
+      const mapping = deriveMapping(entityBatches, batchId, previousUpload?.mapping);
+      // When adding files to an in-progress dataset edit, keep track of every
+      // contributing file name rather than replacing it with just this batch's.
+      const fileNames = previousUpload?.editingRef
+        ? [...new Set([...previousUpload.fileNames, ...files.map((f) => f.name)])]
+        : files.map((f) => f.name);
       set({
         entityBatches,
         upload: {
           batchId,
-          fileNames: files.map((f) => f.name),
+          fileNames,
           totalRows: response.totalRows,
           stats: response.stats,
           warnings: response.warnings,
           entityIds: response.entityIds,
           mapping,
           isDefault,
+          editingRef: previousUpload?.editingRef,
+          editingName: previousUpload?.editingName,
         },
       });
     } catch (error) {
@@ -356,8 +373,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ building: true, error: null });
     try {
       const response = await buildInWorker(upload.mapping, timezone);
+      const fallbackName = name || `Dataset ${formatDisplayDate(new Date())}`;
+      let base: VersionMeta;
+      if (upload.editingRef) {
+        const current = await db.datasets.get([upload.editingRef.id, upload.editingRef.version]);
+        base = current ? prepareEdit(current, { name: fallbackName }).entity : createVersionMeta(fallbackName);
+      } else {
+        base = createVersionMeta(fallbackName);
+      }
       const meta: DatasetMeta = {
-        ...createVersionMeta(name || `Dataset ${new Date().toLocaleDateString()}`),
+        ...base,
         timezone,
         sourceFileNames: upload.fileNames,
         mapping: upload.mapping,
@@ -400,6 +425,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     await refreshEntities(set);
   },
 
+  async editDataset(ref) {
+    const meta = get().datasets.find((d) => d.id === ref.id && d.version === ref.version);
+    if (!meta) return;
+    await get().ensureEntityBatchesLoaded();
+    set({
+      timezone: meta.timezone,
+      upload: {
+        // Sentinel batchId — doesn't match any real entity batch, so it just
+        // never wins the "(this upload)" label or auto-detection preference.
+        batchId: `edit:${meta.id}`,
+        fileNames: meta.sourceFileNames,
+        totalRows: meta.rowCount,
+        stats: meta.entityStats,
+        warnings: meta.warnings,
+        entityIds: meta.entityStats.map((s) => s.entityId),
+        mapping: meta.mapping,
+        isDefault: false,
+        editingRef: { id: meta.id, version: meta.version },
+        editingName: meta.name,
+      },
+    });
+  },
+
   async saveTariff(tariff, changeNotes) {
     const existing = await db.tariffs.get([tariff.id, tariff.version]);
     if (!existing) {
@@ -427,6 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async saveStrategy(strategy, changeNotes) {
+    strategy = normalizeStrategy(strategy);
     const existing = await db.strategies.get([strategy.id, strategy.version]);
     if (!existing) {
       await db.strategies.put(strategy);
@@ -515,6 +564,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     await dbDeleteSimulation(simulationId);
     const cache = { ...get().intervalCache };
     delete cache[simulationId];
+    set({ intervalCache: cache });
+    await refreshEntities(set);
+  },
+
+  async purgeOldRuns() {
+    const seen = new Set<string>();
+    const stale = get().simulations.filter((sim) => {
+      if (seen.has(sim.strategyRef.id)) return true;
+      seen.add(sim.strategyRef.id);
+      return false;
+    });
+    if (stale.length === 0) return;
+    await Promise.all(stale.map((sim) => dbDeleteSimulation(sim.simulationId)));
+    const cache = { ...get().intervalCache };
+    for (const sim of stale) delete cache[sim.simulationId];
     set({ intervalCache: cache });
     await refreshEntities(set);
   },

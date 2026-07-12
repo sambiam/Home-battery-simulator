@@ -20,11 +20,16 @@ import {
   localIntervalIndex,
   toLocalDate,
   toLocalIso,
+  minutesSinceMidnight,
+  toLocalMonthNumber,
+  toLocalWeekday,
 } from './time';
 import { round } from './units';
+import { prepareCanonicalForecasts } from './forecastPreparation';
 
 /** Beyond this, carried-forward values are considered stale and become null. */
 export const DEFAULT_MAX_GAP_MS = 6 * 3_600_000;
+export const HVAC_MAX_BRIDGING_GAP_MS = 90 * 60 * 1000;
 
 /** Interval deltas above this are treated as meter glitches and dropped. */
 const MAX_PLAUSIBLE_INTERVAL_KWH = 100;
@@ -186,11 +191,14 @@ export function resampleCumulative(points: StatePoint[], grid: number[]): (numbe
 }
 
 function emptyRow(epochMs: number, timezone: string): IntervalRow {
+  const minute=minutesSinceMidnight(epochMs,timezone);
   return {
     timestamp: toLocalIso(epochMs, timezone),
     epochMs,
     date: toLocalDate(epochMs, timezone),
     intervalIndex: localIntervalIndex(epochMs, timezone),
+    localTime:`${String(Math.floor(minute/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`,
+    weekday:toLocalWeekday(epochMs,timezone), month:toLocalMonthNumber(epochMs,timezone),
     houseLoadKw: null,
     solarKw: null,
     batterySocPercent: null,
@@ -199,6 +207,7 @@ function emptyRow(epochMs: number, timezone: string): IntervalRow {
     gridExportKwh: 0,
     importPricePerKwh: null,
     exportPricePerKwh: null,
+    predictedImportPricePerKwh:null,predictedExportPricePerKwh:null,
     solarForecastRemainingKwh: null,
     solarForecastTodayKwh: null,
     solarForecastTomorrowKwh: null,
@@ -273,13 +282,16 @@ export function buildIntervalRows(
     }
 
     const scale = unitScaleFor(def, mapping.unitOverrides?.[field]);
-    const scaledPts = scale === 1 ? pts : pts.map((p) => ({ ...p, value: p.value === null ? null : p.value * scale }));
+    let negativeHvac = 0;
+    const cleanPts = field === 'actualHvacPowerKw' ? pts.map(p=>{if(p.value!==null&&p.value<0){negativeHvac++;return {...p,value:0};}return p;}) : pts;
+    if(negativeHvac) warnings.push({severity:'warning',code:'hvac-negative-power',message:`${negativeHvac} negative HVAC power reading(s) were clamped to zero as sensor noise.`});
+    const scaledPts = scale === 1 ? cleanPts : cleanPts.map((p) => ({ ...p, value: p.value === null ? null : p.value * scale }));
 
     const values =
       def.resample === 'locf'
         ? resampleLocf(scaledPts, grid)
         : def.resample === 'power'
-          ? resamplePower(scaledPts, grid)
+          ? resamplePower(scaledPts, grid, field === 'actualHvacPowerKw' ? HVAC_MAX_BRIDGING_GAP_MS : DEFAULT_MAX_GAP_MS)
           : resampleCumulative(scaledPts, grid);
     resampled.set(field, values);
   }
@@ -328,10 +340,12 @@ export function buildIntervalRows(
     row.batteryPowerKw = rawBatt === null ? null : rawBatt * battSign;
     row.importPricePerKwh = get('importPricePerKwh', i);
     row.exportPricePerKwh = get('exportPricePerKwh', i);
+    row.predictedImportPricePerKwh=row.importPricePerKwh; row.predictedExportPricePerKwh=row.exportPricePerKwh;
     row.solarForecastRemainingKwh = get('solarForecastRemainingKwh', i);
     row.solarForecastTodayKwh = get('solarForecastTodayKwh', i);
     row.solarForecastTomorrowKwh = get('solarForecastTomorrowKwh', i);
     row.predictedHeatingCoolingKwh = get('predictedHeatingCoolingKwh', i);
+    row.actualHvacPowerKw = get('actualHvacPowerKw',i);
     row.predictedHeatingCoolingTodayKwh = get('predictedHeatingCoolingTodayKwh', i);
     row.predictedHeatingCoolingSolarHoursKwh = get('predictedHeatingCoolingSolarHoursKwh', i);
     row.evBatteryLevelPercent = get('evBatteryLevelPercent', i);
@@ -351,6 +365,7 @@ export function buildIntervalRows(
       row.gridImportKwh = round(Math.max(0, netKw) * INTERVAL_HOURS);
       row.gridExportKwh = round(Math.max(0, -netKw) * INTERVAL_HOURS);
     }
+    row.gridImportPowerKw=row.gridImportKwh/INTERVAL_HOURS;row.gridExportPowerKw=row.gridExportKwh/INTERVAL_HOURS;
   }
 
   // Missing-field summary warnings.
@@ -370,5 +385,5 @@ export function buildIntervalRows(
     }
   }
 
-  return { rows, warnings };
+  return { rows: prepareCanonicalForecasts(rows), warnings };
 }

@@ -6,6 +6,7 @@ import MonthlyComparisonChart from '../MonthlyComparisonChart';
 import DailyComparisonTable from '../DailyComparisonTable';
 import IntervalInspector from '../IntervalInspector';
 import { formatMoney } from '../../domain/units';
+import { formatDisplayDateTime } from '../../domain/time';
 
 export default function ComparePage() {
   const simulations = useAppStore((s) => s.simulations);
@@ -87,7 +88,7 @@ export default function ComparePage() {
               />
               <span>
                 {sim.strategySnapshot.name} v{sim.strategyRef.version} · {sim.tariffSnapshot.name} ·{' '}
-                {new Date(sim.runAt).toLocaleString()} ·{' '}
+                {formatDisplayDateTime(sim.runAt)} ·{' '}
                 <span className="font-medium">{formatMoney(sim.totals.netCost)}</span>
               </span>
               {selectedIds.includes(sim.simulationId) && (

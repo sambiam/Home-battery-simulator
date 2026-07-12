@@ -1,182 +1,58 @@
 /**
- * Form-based editor for one strategy rule: conditions (field/operator/value)
- * plus an action, with a live plain-English summary. Field and action option
- * lists come straight from the domain registries, so new fields/actions
- * appear here automatically.
+ * Form-based editor for one strategy rule: conditions, a Then action, and
+ * optional Until conditions that return the site to standard operation.
  */
-import type {
-  ConditionField,
-  ConditionOperator,
-  RuleActionType,
-  RuleCondition,
-  StrategyRule,
-} from '../domain/schema';
-import { ACTION_LABELS, FIELD_ACCESSORS, describeRule } from '../domain/strategyEngine';
+import type { RuleActionType, StrategyRule } from '../domain/schema';
+import { ACTION_LABELS, describeRule } from '../domain/strategyEngine';
 import { newId } from '../domain/units';
+import { useAppStore } from '../store/appStore';
+import ConditionEditor from './ConditionEditor';
 
-const OPERATORS: { value: ConditionOperator; label: string }[] = [
-  { value: 'lt', label: '<' },
-  { value: 'lte', label: '<=' },
-  { value: 'gt', label: '>' },
-  { value: 'gte', label: '>=' },
-  { value: 'eq', label: '=' },
-  { value: 'neq', label: '!=' },
-  { value: 'between', label: 'between' },
-  { value: 'notBetween', label: 'not between' },
-  { value: 'in', label: 'is one of' },
-  { value: 'notIn', label: 'is not one of' },
-];
-
-const ACTIONS_NEEDING_SOC: RuleActionType[] = ['chargeFromGridToSoc', 'exportToSoc'];
-const ACTIONS_NEEDING_KWH: RuleActionType[] = ['chargeFromGridKwh', 'exportKwh'];
+const ACTIONS_NEEDING_SOC: RuleActionType[] = ['chargeEvToSoc'];
+const ACTIONS_NEEDING_POWER: RuleActionType[] = ['chargeEvAtPower'];
 
 interface RuleBuilderProps {
   rule: StrategyRule;
+  ruleCount: number;
+  onPriorityChange(priority: number): void;
   onChange(rule: StrategyRule): void;
   onDelete(): void;
+  allowedActions?: RuleActionType[];
 }
 
-export default function RuleBuilder({ rule, onChange, onDelete }: RuleBuilderProps) {
-  const patchCondition = (i: number, patch: Partial<RuleCondition>) =>
-    onChange({
-      ...rule,
-      conditions: rule.conditions.map((c, j) => (i === j ? { ...c, ...patch } : c)),
-    });
-
-  const isTime = (field: ConditionField) => FIELD_ACCESSORS[field].kind === 'time';
+export default function RuleBuilder({ rule, ruleCount, onPriorityChange, onChange, onDelete, allowedActions }: RuleBuilderProps) {
+  const rows = useAppStore((s) => s.activeRows) ?? [];
 
   return (
     <div className="rounded-lg border border-stone-200 bg-stone-50 p-4">
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <input
-          value={rule.name}
-          onChange={(e) => onChange({ ...rule, name: e.target.value })}
-          className="w-56 rounded border border-stone-300 px-2 py-1 text-sm font-medium"
-        />
+        <input value={rule.name} onChange={(e) => onChange({ ...rule, name: e.target.value })} className="w-56 rounded border border-stone-300 px-2 py-1 text-sm font-medium" />
         <label className="flex items-center gap-1 text-xs text-stone-600">
           Priority
-          <input
-            type="number"
-            value={rule.priority}
-            onChange={(e) => onChange({ ...rule, priority: Number(e.target.value) })}
-            className="w-16 rounded border border-stone-300 px-2 py-1"
-            title="Lower number = evaluated first"
-          />
+          <select value={rule.priority} onChange={(e) => onPriorityChange(Number(e.target.value))} className="rounded border border-stone-300 px-2 py-1">
+            {Array.from({ length: ruleCount }, (_, i) => i + 1).map((priority) => <option key={priority} value={priority}>{priority}{priority === 1 ? ' — Highest priority' : priority === ruleCount ? ' — Lowest priority' : ''}</option>)}
+          </select>
         </label>
         <label className="flex items-center gap-1 text-xs text-stone-600">
-          <input
-            type="checkbox"
-            checked={rule.enabled}
-            onChange={(e) => onChange({ ...rule, enabled: e.target.checked })}
-          />
+          <input type="checkbox" checked={rule.enabled} onChange={(e) => onChange({ ...rule, enabled: e.target.checked })} />
           Enabled
         </label>
-        <button onClick={onDelete} className="ml-auto text-xs text-red-600 hover:underline">
-          Delete rule
-        </button>
+        <button onClick={onDelete} className="ml-auto text-xs text-red-600 hover:underline">Delete rule</button>
       </div>
 
-      <div className="mb-2 space-y-2">
-        {rule.conditions.map((c, i) => (
-          <div key={c.id} className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-stone-400">{i === 0 ? 'When' : 'AND'}</span>
-            <select
-              value={c.field}
-              onChange={(e) => patchCondition(i, { field: e.target.value as ConditionField })}
-              className="rounded border border-stone-300 px-2 py-1"
-            >
-              {(Object.keys(FIELD_ACCESSORS) as ConditionField[]).map((f) => (
-                <option key={f} value={f}>
-                  {FIELD_ACCESSORS[f].label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={c.op}
-              onChange={(e) => patchCondition(i, { op: e.target.value as ConditionOperator })}
-              className="rounded border border-stone-300 px-2 py-1"
-            >
-              {OPERATORS.map((op) => (
-                <option key={op.value} value={op.value}>
-                  {op.label}
-                </option>
-              ))}
-            </select>
-            {c.op === 'in' || c.op === 'notIn' ? (
-              <input
-                value={(c.values ?? []).join(',')}
-                placeholder="comma-separated values"
-                onChange={(e) =>
-                  patchCondition(i, {
-                    values: e.target.value
-                      .split(',')
-                      .map((v) => v.trim())
-                      .filter((v) => v !== '')
-                      .map((v) => (isTime(c.field) ? v : Number(v))),
-                  })
-                }
-                className="w-44 rounded border border-stone-300 px-2 py-1"
-              />
-            ) : (
-              <>
-                <input
-                  type={isTime(c.field) ? 'text' : 'number'}
-                  step="any"
-                  value={c.value}
-                  placeholder={isTime(c.field) ? 'HH:mm' : 'value'}
-                  onChange={(e) =>
-                    patchCondition(i, {
-                      value: isTime(c.field) ? e.target.value : Number(e.target.value),
-                    })
-                  }
-                  className="w-24 rounded border border-stone-300 px-2 py-1"
-                />
-                {(c.op === 'between' || c.op === 'notBetween') && (
-                  <>
-                    <span className="text-stone-400">and</span>
-                    <input
-                      type={isTime(c.field) ? 'text' : 'number'}
-                      step="any"
-                      value={c.value2 ?? ''}
-                      onChange={(e) =>
-                        patchCondition(i, {
-                          value2: isTime(c.field) ? e.target.value : Number(e.target.value),
-                        })
-                      }
-                      className="w-24 rounded border border-stone-300 px-2 py-1"
-                    />
-                  </>
-                )}
-              </>
-            )}
-            <span className="text-stone-400">{FIELD_ACCESSORS[c.field].unit}</span>
-            <button
-              onClick={() =>
-                onChange({ ...rule, conditions: rule.conditions.filter((_, j) => j !== i) })
-              }
-              className="text-red-500 hover:underline"
-            >
-              remove
-            </button>
-          </div>
+      <div className="mb-2 space-y-2 text-xs">
+        {rule.conditions.map((condition, index) => (
+          <ConditionEditor
+            key={condition.id}
+            condition={condition}
+            join={index === 0 ? 'When' : 'AND'}
+            rows={rows}
+            onChange={(updated) => onChange({ ...rule, conditions: rule.conditions.map((item, i) => i === index ? updated : item) })}
+            onRemove={() => onChange({ ...rule, conditions: rule.conditions.filter((_, i) => i !== index) })}
+          />
         ))}
         <button
-          onClick={() =>
-            onChange({
-              ...rule,
-              conditions: [
-                ...rule.conditions,
-                {
-                  id: newId('c'),
-                  field: 'batterySocPercent',
-                  op: 'lt',
-                  value: 90,
-                  value2: null,
-                  values: null,
-                },
-              ],
-            })
-          }
+          onClick={() => onChange({ ...rule, conditions: [...rule.conditions, { id: newId('c'), field: 'batterySocPercent', op: 'lt', value: 90, value2: null, values: null }] })}
           className="rounded bg-stone-200 px-2 py-1 text-xs hover:bg-stone-300"
         >
           + Add condition
@@ -187,55 +63,51 @@ export default function RuleBuilder({ rule, onChange, onDelete }: RuleBuilderPro
         <span className="text-stone-400">Then</span>
         <select
           value={rule.action.type}
-          onChange={(e) =>
-            onChange({
-              ...rule,
-              action: { ...rule.action, type: e.target.value as RuleActionType },
-            })
-          }
+          onChange={(e) => onChange({ ...rule, action: { ...rule.action, type: e.target.value as RuleActionType } })}
           className="rounded border border-stone-300 px-2 py-1"
         >
-          {(Object.keys(ACTION_LABELS) as RuleActionType[]).map((a) => (
-            <option key={a} value={a}>
-              {ACTION_LABELS[a]}
-            </option>
-          ))}
+          {(allowedActions ?? Object.keys(ACTION_LABELS) as RuleActionType[]).map((action) => <option key={action} value={action}>{ACTION_LABELS[action]}</option>)}
         </select>
         {ACTIONS_NEEDING_SOC.includes(rule.action.type) && (
           <label className="flex items-center gap-1">
             target SOC %
-            <input
-              type="number"
-              value={rule.action.targetSocPercent ?? ''}
-              onChange={(e) =>
-                onChange({
-                  ...rule,
-                  action: { ...rule.action, targetSocPercent: Number(e.target.value) },
-                })
-              }
-              className="w-20 rounded border border-stone-300 px-2 py-1"
-            />
+            <input type="number" min="0" max="100" value={rule.action.targetSocPercent ?? ''} onChange={(e) => onChange({ ...rule, action: { ...rule.action, targetSocPercent: Number(e.target.value) } })} className="w-20 rounded border border-stone-300 px-2 py-1" />
           </label>
         )}
-        {ACTIONS_NEEDING_KWH.includes(rule.action.type) && (
+        {ACTIONS_NEEDING_POWER.includes(rule.action.type) && (
           <label className="flex items-center gap-1">
-            kWh
-            <input
-              type="number"
-              step="0.5"
-              value={rule.action.kwh ?? ''}
-              onChange={(e) =>
-                onChange({ ...rule, action: { ...rule.action, kwh: Number(e.target.value) } })
-              }
-              className="w-20 rounded border border-stone-300 px-2 py-1"
-            />
+            Power (kW)
+            <input type="number" min="0" step="0.1" value={rule.action.powerKw ?? ''} onChange={(e) => onChange({ ...rule, action: { ...rule.action, powerKw: Number(e.target.value) } })} className="w-20 rounded border border-stone-300 px-2 py-1" />
           </label>
         )}
       </div>
 
-      <p className="mt-3 rounded bg-white px-3 py-2 text-xs italic text-stone-600">
-        {describeRule(rule)}
-      </p>
+      <div className="mt-2 border-t border-stone-200 pt-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-stone-400">until</span>
+          {(rule.endConditions ?? []).map((condition, index) => (
+            <ConditionEditor
+              key={condition.id}
+              condition={condition}
+              join={index > 0 ? (rule.endConditionMode ?? 'any').toUpperCase() : null}
+              rows={rows}
+              endCondition
+              onChange={(updated) => onChange({ ...rule, endConditions: (rule.endConditions ?? []).map((item, i) => i === index ? updated : item) })}
+              onRemove={() => onChange({ ...rule, endConditions: (rule.endConditions ?? []).filter((_, i) => i !== index) })}
+            />
+          ))}
+          <button onClick={() => onChange({ ...rule, endConditions: [...(rule.endConditions ?? []), { id: newId('end'), field: 'batterySocPercent', op: 'gte', value: 90, value2: null, values: null }] })} className="rounded bg-stone-200 px-2 py-1 hover:bg-stone-300">
+            + Add until condition
+          </button>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          {(rule.endConditions?.length ?? 0) > 1 && <label>End when <select value={rule.endConditionMode ?? 'any'} onChange={(e) => onChange({ ...rule, endConditionMode: e.target.value as 'any' | 'all' })} className="rounded border border-stone-300 px-2 py-1"><option value="any">ANY condition matches</option><option value="all">ALL conditions match</option></select></label>}
+          <label>Maximum duration <input type="number" min="1" step="1" value={rule.maximumDurationMinutes ?? ''} onChange={(e) => onChange({ ...rule, maximumDurationMinutes: e.target.value ? Number(e.target.value) : null })} className="w-20 rounded border border-stone-300 px-2 py-1" /> minutes</label>
+        </div>
+        {!rule.endConditions?.length && <p className="mt-1 text-stone-500">Without an until condition, the action remains active only while its start conditions match.</p>}
+      </div>
+
+      <p className="mt-3 rounded bg-white px-3 py-2 text-xs italic text-stone-600">{describeRule(rule)}</p>
     </div>
   );
 }

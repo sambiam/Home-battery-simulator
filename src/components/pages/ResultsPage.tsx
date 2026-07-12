@@ -5,6 +5,8 @@ import MonthlyComparisonChart from '../MonthlyComparisonChart';
 import DailyNetCostChart from '../DailyNetCostChart';
 import SimulationTimeline from '../SimulationTimeline';
 import type { SimulatedInterval } from '../../domain/schema';
+import AutomationTrace from '../AutomationTrace';
+import { formatDisplayDateTime } from '../../domain/time';
 
 export default function ResultsPage() {
   const strategies = useAppStore((s) => s.strategies);
@@ -12,6 +14,7 @@ export default function ResultsPage() {
   const runStrategy = useAppStore((s) => s.runStrategy);
   const runAllStrategies = useAppStore((s) => s.runAllStrategies);
   const removeSimulation = useAppStore((s) => s.removeSimulation);
+  const purgeOldRuns = useAppStore((s) => s.purgeOldRuns);
   const running = useAppStore((s) => s.runningStrategyIds);
   const activeRows = useAppStore((s) => s.activeRows);
   const datasets = useAppStore((s) => s.datasets);
@@ -90,7 +93,26 @@ export default function ResultsPage() {
 
       {simulations.length > 0 && (
         <section>
-          <h3 className="mb-2 text-sm font-semibold">Simulation runs</h3>
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="text-sm font-semibold">Simulation runs</h3>
+            {simulations.length > latestPerStrategy.length && (
+              <button
+                onClick={() => {
+                  const staleCount = simulations.length - latestPerStrategy.length;
+                  if (
+                    window.confirm(
+                      `Delete ${staleCount} old run${staleCount === 1 ? '' : 's'}, keeping only the most recent run per strategy?`,
+                    )
+                  ) {
+                    void purgeOldRuns();
+                  }
+                }}
+                className="rounded bg-stone-100 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-stone-200"
+              >
+                Purge old runs
+              </button>
+            )}
+          </div>
           <ul className="mb-4 flex flex-wrap gap-2">
             {simulations.map((sim) => (
               <li key={sim.simulationId} className="flex items-center gap-1">
@@ -103,7 +125,7 @@ export default function ResultsPage() {
                   }`}
                 >
                   {sim.strategySnapshot.name} v{sim.strategyRef.version} —{' '}
-                  {new Date(sim.runAt).toLocaleString()}
+                  {formatDisplayDateTime(sim.runAt)}
                 </button>
                 <button
                   onClick={() => void removeSimulation(sim.simulationId)}
@@ -128,7 +150,9 @@ export default function ResultsPage() {
                 lastDate={
                   selectedDatasetMeta?.lastDate ?? timelineIntervals[timelineIntervals.length - 1]!.date
                 }
+                evEnabled={!!selected.strategySnapshot.ev?.enabled}
               />
+              <AutomationTrace intervals={timelineIntervals} />
             </div>
           )}
         </section>

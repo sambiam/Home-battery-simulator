@@ -8,7 +8,10 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
   Legend,
   Line,
   LineChart,
@@ -20,7 +23,7 @@ import {
 } from 'recharts';
 import type { SimulatedInterval } from '../domain/schema';
 import { kwhPerIntervalToKw, round } from '../domain/units';
-import { CHART_AXIS, CHART_GRID, CHART_MUTED, seriesColor } from './chartPalette';
+import { CHART_AXIS, CHART_GRID, CHART_MUTED, MODE_COLORS, MODE_LABELS, seriesColor } from './chartPalette';
 
 const MAX_RANGE_DAYS = 366;
 const MAX_TABLE_ROWS = 500;
@@ -65,24 +68,34 @@ interface Row {
   netRevenue: number;
   solarKw: number | null;
   houseLoadKw: number | null;
+  mode: SimulatedInterval['operatingMode'];
+  /** Constant 1 — the mode strip encodes state purely via bar fill colour, not height. */
+  modeValue: number;
+  evSocPercent: number | null;
 }
 
 function formatTimeTick(timestamp: string, spanDays: number): string {
-  return spanDays <= 3 ? timestamp.slice(11, 16) : timestamp.slice(5, 10);
+  if (spanDays <= 3) return timestamp.slice(11, 16);
+  const [, month, day] = timestamp.slice(0, 10).split('-');
+  return `${day}/${month}`;
 }
 
 function formatTooltipLabel(timestamp: string): string {
-  return timestamp.slice(0, 16).replace('T', ' ');
+  const [year, month, day] = timestamp.slice(0, 10).split('-');
+  return `${day}/${month}/${(year ?? '').slice(2)} ${timestamp.slice(11, 16)}`;
 }
 
 export default function SimulationTimeline({
   intervals,
   firstDate,
   lastDate,
+  evEnabled = false,
 }: {
   intervals: SimulatedInterval[];
   firstDate: string;
   lastDate: string;
+  /** Whether the strategy shown has EV simulation enabled — hides the EV SOC chart otherwise. */
+  evEnabled?: boolean;
 }) {
   const [from, setFrom] = useState(() => clampDate(shiftDateStr(lastDate, -6), firstDate, lastDate));
   const [to, setTo] = useState(lastDate);
@@ -135,8 +148,13 @@ export default function SimulationTimeline({
         netRevenue: round(iv.exportRevenue - iv.importCost, 4),
         solarKw: iv.solarKw === null ? null : round(iv.solarKw, 3),
         houseLoadKw: iv.houseLoadKw === null ? null : round(iv.houseLoadKw, 3),
+        mode: iv.operatingMode ?? 'general',
+        modeValue: 1,
+        evSocPercent: iv.evSocEndPercent ?? null,
       }));
   }, [intervals, from, to]);
+
+  const modesPresent = useMemo(() => Array.from(new Set(data.map((row) => row.mode ?? 'general'))), [data]);
 
   const tickFormatter = (v: string) => formatTimeTick(v, spanDays);
 
@@ -220,6 +238,46 @@ export default function SimulationTimeline({
               </LineChart>
             </ResponsiveContainer>
           </div>
+
+          {evEnabled && (
+            <div>
+              <h4 className="mb-1 text-xs font-semibold text-stone-600">EV state of charge (%)</h4>
+              <ResponsiveContainer width="100%" height={160}>
+                <LineChart data={data} syncId={SYNC_ID} margin={{ top: 4, right: 8, bottom: 4, left: 8 }}>
+                  <CartesianGrid stroke={CHART_GRID} vertical={false} />
+                  <XAxis
+                    dataKey="timestamp"
+                    tickFormatter={tickFormatter}
+                    tick={{ fontSize: 10, fill: CHART_MUTED }}
+                    stroke={CHART_AXIS}
+                    minTickGap={40}
+                  />
+                  <YAxis
+                    domain={[0, 100]}
+                    tick={{ fontSize: 11, fill: CHART_MUTED }}
+                    stroke={CHART_AXIS}
+                    tickFormatter={(v: number) => `${v}%`}
+                    width={40}
+                  />
+                  <Tooltip
+                    cursor={CURSOR_STYLE}
+                    labelFormatter={(v) => formatTooltipLabel(String(v))}
+                    formatter={(value) => [value === null ? '—' : `${Number(value).toFixed(0)}%`, 'EV SOC']}
+                    contentStyle={{ fontSize: 12 }}
+                  />
+                  <Line
+                    dataKey="evSocPercent"
+                    name="EV SOC"
+                    stroke={seriesColor(6)}
+                    strokeWidth={2}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
 
           <div>
             <h4 className="mb-1 text-xs font-semibold text-stone-600">Grid power (kW)</h4>
@@ -402,6 +460,47 @@ export default function SimulationTimeline({
           </div>
 
           <div>
+            <h4 className="mb-1 text-xs font-semibold text-stone-600">Inverter mode</h4>
+            <ResponsiveContainer width="100%" height={70}>
+              <BarChart data={data} syncId={SYNC_ID} margin={{ top: 4, right: 8, bottom: 4, left: 8 }} barCategoryGap={0} barGap={0}>
+                <XAxis
+                  dataKey="timestamp"
+                  tickFormatter={tickFormatter}
+                  tick={{ fontSize: 10, fill: CHART_MUTED }}
+                  stroke={CHART_AXIS}
+                  minTickGap={40}
+                />
+                <YAxis hide domain={[0, 1]} width={40} />
+                <Tooltip
+                  cursor={CURSOR_STYLE}
+                  labelFormatter={(v) => formatTooltipLabel(String(v))}
+                  formatter={(_value, _name, entry) => {
+                    const mode = (entry?.payload as Row | undefined)?.mode ?? 'general';
+                    return [MODE_LABELS[mode] ?? mode, 'Mode'];
+                  }}
+                  contentStyle={{ fontSize: 12 }}
+                />
+                <Bar dataKey="modeValue" name="Mode" isAnimationActive={false}>
+                  {data.map((row, i) => (
+                    <Cell key={i} fill={MODE_COLORS[row.mode ?? 'general'] ?? CHART_MUTED} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+            <div className="mt-2 flex flex-wrap gap-3 text-xs text-stone-500">
+              {modesPresent.map((mode) => (
+                <span key={mode} className="flex items-center gap-1.5">
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-sm"
+                    style={{ backgroundColor: MODE_COLORS[mode] ?? CHART_MUTED }}
+                  />
+                  {MODE_LABELS[mode] ?? mode}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div>
             <button onClick={() => setShowTable((v) => !v)} className="text-xs text-stone-500 underline">
               {showTable ? 'Hide data table' : 'Show data table'}
             </button>
@@ -411,6 +510,7 @@ export default function SimulationTimeline({
                   <thead className="sticky top-0 bg-stone-100 text-stone-500">
                     <tr>
                       <th className="px-2 py-2">Time</th>
+                      <th className="px-2 py-2">Mode</th>
                       <th className="px-2 py-2 text-right">SOC %</th>
                       <th className="px-2 py-2 text-right">Import kW</th>
                       <th className="px-2 py-2 text-right">Export kW</th>
@@ -425,6 +525,7 @@ export default function SimulationTimeline({
                     {data.slice(0, MAX_TABLE_ROWS).map((row) => (
                       <tr key={row.epochMs} className="border-t border-stone-100 tabular-nums">
                         <td className="px-2 py-1">{row.timestamp.slice(0, 16).replace('T', ' ')}</td>
+                        <td className="px-2 py-1">{row.mode}</td>
                         <td className="px-2 py-1 text-right">{row.socPercent.toFixed(0)}</td>
                         <td className="px-2 py-1 text-right">{row.importKw.toFixed(2)}</td>
                         <td className="px-2 py-1 text-right">{row.exportKw.toFixed(2)}</td>

@@ -1,0 +1,9 @@
+import { DateTime } from 'luxon';
+import type { EvConfiguration, PluggedInRange } from './schema';
+
+const mins=(t:string)=>{const m=/^(\d{2}):(\d{2})$/.exec(t);return m?Number(m[1])*60+Number(m[2]):null;};
+export function rangeContains(range:PluggedInRange,minute:number):boolean{const a=mins(range.startTime),b=mins(range.endTime);if(a===null||b===null||a===b)return false;return a<b?minute>=a&&minute<b:minute>=a||minute<b;}
+export function isEvPluggedIn(epochMs:number,timezone:string,config:EvConfiguration):boolean{const d=DateTime.fromMillis(epochMs,{zone:timezone}),minute=d.hour*60+d.minute;const today=(config.pluggedInSchedule[d.weekday]??[]).some(r=>{const a=mins(r.startTime),b=mins(r.endTime);return a!==null&&b!==null&&a<b&&minute>=a&&minute<b||a!==null&&b!==null&&a>b&&minute>=a;});const previous=d.weekday===1?7:d.weekday-1;const priorTail=(config.pluggedInSchedule[previous]??[]).some(r=>{const a=mins(r.startTime),b=mins(r.endTime);return a!==null&&b!==null&&a>b&&minute<b;});return today||priorTail;}
+export function validatePluggedInSchedule(config:EvConfiguration):string[]{const errors:string[]=[];for(let day=1;day<=7;day++){const ranges=config.pluggedInSchedule[day]??[];if(ranges.length>2)errors.push(`Day ${day} has more than two plugged-in ranges.`);for(const r of ranges){const a=mins(r.startTime),b=mins(r.endTime);if(a===null||b===null)errors.push(`Day ${day} has an incomplete plugged-in range.`);else if(a===b)errors.push(`Day ${day} has a plugged-in range with identical start and end times.`);}for(let m=0;m<1440;m++)if(ranges.filter(r=>rangeContains(r,m)).length>1){errors.push(`Day ${day} has overlapping plugged-in ranges.`);break;}}return errors;}
+export function vehicleEfficiencyKwhPer100Km(config:EvConfiguration):number{return config.usableCapacityKwh/config.ratedRangeKm*100;}
+export function tripEnergyKwh(distanceKm:number,config:EvConfiguration):number{return distanceKm*vehicleEfficiencyKwhPer100Km(config)/100;}

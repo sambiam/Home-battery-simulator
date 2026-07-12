@@ -16,7 +16,7 @@ import type {
   TimeOfUseTariff,
   WholesaleTariff,
 } from './schema';
-import { DEFAULT_BATTERY, DEFAULT_CONSTANTS } from './schema';
+import { DEFAULT_BATTERY, DEFAULT_CONSTANTS, DEFAULT_EV_CONFIGURATION } from './schema';
 
 const CREATED = '2026-01-01T00:00:00.000Z';
 
@@ -134,8 +134,9 @@ function rule(
   priority: number,
   conditions: RuleCondition[],
   action: RuleAction,
+  endConditions?: RuleCondition[],
 ): StrategyRule {
-  return { id, name, enabled: true, priority, conditions, action };
+  return { id, name, enabled: true, priority, conditions, action, ...(endConditions ? { endConditions } : {}) };
 }
 
 const strategyBase = {
@@ -143,7 +144,12 @@ const strategyBase = {
   constants: { ...DEFAULT_CONSTANTS },
   combineCompatibleRules: false,
   tariffVersion: null,
+  schemaVersion: 2,
+  ev: structuredClone(DEFAULT_EV_CONFIGURATION),
 };
+
+function ranking(id:string,priceType:'import'|'export',direction:'top'|'bottom',count:number,startTime:string,endTime:string,status?:'in'|'out'):RuleCondition{return {id,field:'priceRanking',op:'eq',value:1,value2:null,values:null,ranking:{priceType,direction,count,startTime,endTime,...(status?{status}:{})}};}
+function highestPredicted(id:string,priceType:'import'|'export',count:number,startTime:string,endTime:string,price:number):RuleCondition{return {id,field:'highestPredictedPrices',op:'eq',value:1,value2:null,values:null,highestPredictedPrices:{priceType,count,startTime,endTime,price}};}
 
 export const DEFAULT_STRATEGIES: Strategy[] = [
   {
@@ -159,89 +165,38 @@ export const DEFAULT_STRATEGIES: Strategy[] = [
   },
   {
     ...meta(
-      'strategy_cheapest_daytime',
-      'Cheapest daytime charge',
-      'Charge to 90% during the single cheapest remaining interval of the day when solar will not fill the battery.',
+      "strategy_jyes_strategy",
+      "Jye's strategy",
+      'For use with the AGL EV Saver plan: import from the grid whenever the import price drops below $0.01/kWh.',
     ),
     ...strategyBase,
     tariffId: DEFAULT_WHOLESALE_TARIFF.id,
     mode: 'simulated',
     rules: [
-      rule(
-        'r_cheap1',
-        'Charge on cheapest remaining interval',
-        10,
-        [
-          cond('c1', 'solarShortfallKwh', 'gt', 0),
-          cond('c2', 'batterySocPercent', 'lt', 90),
-          cond('c3', 'importPriceRankRemainingDay', 'lte', 1),
-        ],
-        { type: 'chargeFromGridToSoc', targetSocPercent: 90, kwh: null },
-      ),
+      rule('r_jye_import', 'Import when price is near zero', 1, [cond('jyeprice', 'importPrice', 'lt', 0.01)], { type: 'import', targetSocPercent: null }),
     ],
   },
   {
-    ...meta(
-      'strategy_cheapest_2_daytime',
-      'Cheapest 2 daytime charge',
-      'Charge to 90% during the two cheapest remaining intervals when there is a meaningful solar shortfall.',
-    ),
+    ...meta('strategy_energy_automation_examples','Energy automation examples','Editable representative battery, HVAC-aware and EV automations. No rule is labelled or assumed to have the greatest impact.'),
     ...strategyBase,
     tariffId: DEFAULT_WHOLESALE_TARIFF.id,
-    mode: 'simulated',
-    rules: [
-      rule(
-        'r_cheap2',
-        'Charge on two cheapest remaining intervals',
-        10,
-        [
-          cond('c1', 'solarShortfallKwh', 'gt', 3),
-          cond('c2', 'batterySocPercent', 'lt', 90),
-          cond('c3', 'importPriceRankRemainingDay', 'lte', 2),
-        ],
-        { type: 'chargeFromGridToSoc', targetSocPercent: 90, kwh: null },
-      ),
+    mode:'simulated',
+    rules:[
+      rule('auto_avoid_paid_discharge','Avoid paying to discharge on negative export price',1,[cond('negexport','exportPrice','lt',0)],{type:'offGrid',targetSocPercent:null}),
+      rule('auto_spike','Export on extreme price spike',2,[cond('spikeprice','exportPrice','gte',1),cond('spikesoc','batterySocPercent','gt',25)],{type:'export',targetSocPercent:null}),
+      rule('auto_highest_export','Export only when the best prices clear a floor',3,[highestPredicted('highfloor','export',2,'14:00','21:00',0.2),cond('expreserve','batterySocPercent','gt',30)],{type:'export',targetSocPercent:null}),
+      rule('auto_high_export','Export in highest price slots',4,[ranking('highrank','export','top',3,'14:00','21:00'),cond('expreserve2','batterySocPercent','gt',30),cond('positiveexport','exportPrice','gt',0)],{type:'export',targetSocPercent:null}),
+      rule('auto_negative_charge','Charge battery at negative prices',5,[cond('negp','importPrice','lt',0)],{type:'import',targetSocPercent:null},[cond('negsoc','batterySocPercent','gte',95)]),
+      rule('auto_low_charge','Charge in lowest overnight price slots',6,[ranking('lowrank','import','bottom',3,'00:00','08:00'),cond('lowsoc','batterySocPercent','lt',90)],{type:'import',targetSocPercent:null},[ranking('lowrankend','import','bottom',3,'00:00','08:00','out')]),
+      rule('auto_shortfall','Pre-charge for predicted solar shortfall',7,[cond('shortfall','solarShortfallKwh','gt',3),ranking('shortcheap','import','bottom',2,'00:00','14:00')],{type:'import',targetSocPercent:null},[cond('shortfallend','batterySocPercent','gte',80)]),
+      rule('auto_hvac_charge','HVAC-aware cheap charging',8,[cond('hvac2','predictedHeatingCoolingKwh','gt',2),cond('hvacprice','importPrice','lt',0.15),cond('hvacshort','solarShortfallKwh','gt',0)],{type:'import',targetSocPercent:null}),
+      rule('auto_standard','Standard self-consumption',9,[],{type:'general',targetSocPercent:null}),
     ],
-  },
-  {
-    ...meta(
-      'strategy_spare_energy_export',
-      'Spare energy export',
-      'Export 2 kWh during the three best-paying remaining intervals whenever spare energy exceeds 3 kWh (reserve is always kept).',
-    ),
-    ...strategyBase,
-    tariffId: DEFAULT_WHOLESALE_TARIFF.id,
-    mode: 'simulated',
-    rules: [
-      rule(
-        'r_spare',
-        'Export spare energy at best prices',
-        10,
-        [
-          cond('c1', 'spareEnergyKwh', 'gt', 3),
-          cond('c2', 'exportPriceRankRemainingDay', 'lte', 3),
-        ],
-        { type: 'exportKwh', targetSocPercent: null, kwh: 2 },
-      ),
-    ],
-  },
-  {
-    ...meta(
-      'strategy_spike_export',
-      'Spike export',
-      'Dump the battery to 20% whenever the feed-in price spikes above $1/kWh.',
-    ),
-    ...strategyBase,
-    tariffId: DEFAULT_WHOLESALE_TARIFF.id,
-    mode: 'simulated',
-    rules: [
-      rule(
-        'r_spike',
-        'Export on price spike',
-        5,
-        [cond('c1', 'exportPrice', 'gte', 1.0)],
-        { type: 'exportToSoc', targetSocPercent: 20, kwh: null },
-      ),
-    ],
+    ev:{...structuredClone(DEFAULT_EV_CONFIGURATION),rules:[
+      rule('ev_solar','EV charge from predicted solar surplus',1,[cond('evplug1','evPluggedIn','eq',1),cond('evspare','spareEnergyKwh','gt',2)],{type:'chargeEvFromSolarSurplus',targetSocPercent:80}),
+      rule('ev_negative','EV charge at negative import prices',2,[cond('evplug2','evPluggedIn','eq',1),cond('evneg','importPrice','lt',0)],{type:'chargeEv',targetSocPercent:null}),
+      rule('ev_overnight','EV charge in low overnight slots',3,[cond('evplug3','evPluggedIn','eq',1),ranking('evrank','import','bottom',4,'23:00','07:00')],{type:'chargeEvToSoc',targetSocPercent:80}),
+      rule('ev_ready','EV departure readiness',4,[cond('evplug4','evPluggedIn','eq',1),cond('evneed','evEnergyRequiredKwh','gt',10)],{type:'chargeEvToSoc',targetSocPercent:80}),
+    ]},
   },
 ];

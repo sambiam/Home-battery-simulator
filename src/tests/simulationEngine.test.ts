@@ -84,38 +84,43 @@ describe('runSimulation — battery behaviour', () => {
     expect(out.intervals[2]!.batterySocEndPercent).toBeGreaterThan(out.intervals[2]!.batterySocStartPercent);
   });
 
-  it('chargeFromGridToSoc respects charge power limit and target', () => {
+  it('import respects the charge power limit and stops when its until condition matches', () => {
     const rows = makeDay(6, () => ({ houseLoadKw: 0, solarKw: 0, batterySocPercent: 0 }));
     rows.forEach((r, i) => (r.batterySocPercent = i === 0 ? 0 : null));
     const strategy = makeStrategy({
-      battery: makeBattery({ ...perfectBattery, chargePowerKw: 4 }), // 2 kWh/interval
-      rules: [alwaysRule({ type: 'chargeFromGridToSoc', targetSocPercent: 25, kwh: null })],
+      battery: makeBattery({ ...perfectBattery, startingSocPercent: 0, chargePowerKw: 4 }), // 2 kWh/interval
+      rules: [
+        alwaysRule(
+          { type: 'import', targetSocPercent: null },
+          { endConditions: [{ id: 'end', field: 'timeOfDay', op: 'gte', value: '02:00', value2: null, values: null }] },
+        ),
+      ],
     });
     const out = runSimulation({ rows, strategy, tariff: flatTariff, timezone: TZ });
 
-    // 25% of 32 kWh = 8 kWh at 2 kWh per interval -> 4 intervals.
+    // 4 kWh/interval charge power -> 2 kWh/interval, until the until condition trips at 02:00.
     expect(out.intervals[0]!.simulatedGridImportKwh).toBeCloseTo(2, 4);
-    expect(out.intervals[3]!.batterySocEndPercent).toBeCloseTo(25, 3);
-    expect(out.intervals[4]!.simulatedGridImportKwh).toBeCloseTo(0, 4); // target reached
+    expect(out.intervals[3]!.simulatedGridImportKwh).toBeCloseTo(2, 4); // 01:30, still charging
+    expect(out.intervals[4]!.simulatedGridImportKwh).toBeCloseTo(0, 4); // 02:00, stopped
   });
 
   it('never charges above max SOC', () => {
     const rows = makeDay(4, (i) => ({ houseLoadKw: 0, solarKw: 0, batterySocPercent: i === 0 ? 95 : null }));
     const strategy = makeStrategy({
-      battery: makeBattery({ ...perfectBattery, maxSocPercent: 96 }),
-      rules: [alwaysRule({ type: 'chargeFromGrid', targetSocPercent: null, kwh: null })],
+      battery: makeBattery({ ...perfectBattery, startingSocPercent: 95, maxSocPercent: 96 }),
+      rules: [alwaysRule({ type: 'import', targetSocPercent: null })],
     });
     const out = runSimulation({ rows, strategy, tariff: flatTariff, timezone: TZ });
     const last = out.intervals[out.intervals.length - 1]!;
     expect(last.batterySocEndPercent).toBeLessThanOrEqual(96.001);
   });
 
-  it('exportKwh keeps the reserve and discharge floor', () => {
+  it('export drains down to the reserve/discharge floor and stops', () => {
     const rows = makeDay(8, (i) => ({ houseLoadKw: 0, solarKw: 0, batterySocPercent: i === 0 ? 20 : null }));
     // 20% of 32 = 6.4 kWh stored; reserve 4 kWh -> only 2.4 kWh exportable.
     const strategy = makeStrategy({
-      battery: makeBattery({ ...perfectBattery, reserveKwh: 4 }),
-      rules: [alwaysRule({ type: 'exportKwh', targetSocPercent: null, kwh: 2 })],
+      battery: makeBattery({ ...perfectBattery, startingSocPercent: 20, reserveKwh: 4 }),
+      rules: [alwaysRule({ type: 'export', targetSocPercent: null })],
     });
     const out = runSimulation({ rows, strategy, tariff: flatTariff, timezone: TZ });
     const totalExport = out.totals.exportKwh;
@@ -131,9 +136,9 @@ describe('runSimulation — battery behaviour', () => {
         roundTripEfficiency: 0.81, // sqrt = 0.9 each way
         minSocPercent: 0,
         reserveKwh: 0,
-        chargePowerKw: 2,
+        chargePowerKw: 2, // 1 kWh/interval charge budget
       }),
-      rules: [alwaysRule({ type: 'chargeFromGridKwh', targetSocPercent: null, kwh: 1 })],
+      rules: [alwaysRule({ type: 'import', targetSocPercent: null })],
     });
     const out = runSimulation({ rows, strategy, tariff: flatTariff, timezone: TZ });
     // 1 kWh from grid stores only 0.9 kWh.
@@ -141,17 +146,6 @@ describe('runSimulation — battery behaviour', () => {
       ((out.intervals[0]!.batterySocEndPercent - out.intervals[0]!.batterySocStartPercent) / 100) * 32;
     expect(stored).toBeCloseTo(0.9, 3);
     expect(out.intervals[0]!.simulatedGridImportKwh).toBeCloseTo(1, 3);
-  });
-
-  it('disableCharging blocks solar charging so excess exports instead', () => {
-    const rows = makeDay(2, (i) => ({ houseLoadKw: 0, solarKw: 4, batterySocPercent: i === 0 ? 50 : null }));
-    const strategy = makeStrategy({
-      battery: perfectBattery,
-      rules: [alwaysRule({ type: 'disableCharging', targetSocPercent: null, kwh: null })],
-    });
-    const out = runSimulation({ rows, strategy, tariff: flatTariff, timezone: TZ });
-    expect(out.intervals[0]!.simulatedGridExportKwh).toBeCloseTo(2, 4);
-    expect(out.intervals[0]!.batterySocEndPercent).toBeCloseTo(50, 3);
   });
 
   it('records which rule fired and why, using the tariff-resolved price', () => {
@@ -163,7 +157,7 @@ describe('runSimulation — battery behaviour', () => {
     const strategy = makeStrategy({
       rules: [
         alwaysRule(
-          { type: 'chargeFromGrid', targetSocPercent: null, kwh: null },
+          { type: 'import', targetSocPercent: null },
           {
             id: 'cheap',
             name: 'Cheap charge',
@@ -178,7 +172,7 @@ describe('runSimulation — battery behaviour', () => {
     const out = runSimulation({ rows, strategy, tariff: cheapTariff, timezone: TZ });
     expect(out.intervals[0]!.triggeredRuleId).toBe('cheap');
     expect(out.intervals[0]!.triggeredRuleName).toBe('Cheap charge');
-    expect(out.intervals[0]!.actionType).toContain('chargeFromGrid');
+    expect(out.intervals[0]!.actionType).toContain('import');
   });
 
   it('does not fire a price rule based on a raw dataset price sensor unrelated to the tariff', () => {
@@ -194,7 +188,7 @@ describe('runSimulation — battery behaviour', () => {
     const strategy = makeStrategy({
       rules: [
         alwaysRule(
-          { type: 'chargeFromGrid', targetSocPercent: null, kwh: null },
+          { type: 'import', targetSocPercent: null },
           {
             id: 'cheap',
             name: 'Cheap charge',

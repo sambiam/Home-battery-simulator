@@ -4,6 +4,7 @@
  * Rows where the two strategies took different actions are marked.
  */
 import type { SimulatedInterval } from '../domain/schema';
+import { formatDisplayDate } from '../domain/time';
 
 interface Props {
   date: string;
@@ -17,12 +18,12 @@ export default function IntervalInspector({ date, labelA, labelB, intervalsA, in
   const dayA = intervalsA.filter((iv) => iv.date === date);
   const bByEpoch = new Map(intervalsB.filter((iv) => iv.date === date).map((iv) => [iv.epochMs, iv]));
 
-  if (dayA.length === 0) return <p className="text-sm text-stone-500">No intervals for {date}.</p>;
+  if (dayA.length === 0) return <p className="text-sm text-stone-500">No intervals for {formatDisplayDate(date)}.</p>;
 
   return (
     <div>
       <h4 className="mb-2 text-sm font-semibold">
-        Interval inspector — {date} ({labelA} vs {labelB})
+        Interval inspector — {formatDisplayDate(date)} ({labelA} vs {labelB})
       </h4>
       <div className="max-h-[28rem] overflow-auto rounded border border-stone-200">
         <table className="w-full text-left text-[11px]">

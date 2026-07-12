@@ -22,7 +22,7 @@ export interface FieldDef {
   description: string;
 }
 
-export const FIELD_DEFS: FieldDef[] = [
+export const FIELD_DEFS: FieldDef[] = ([
   {
     field: 'importPricePerKwh',
     label: 'Import price',
@@ -153,6 +153,16 @@ export const FIELD_DEFS: FieldDef[] = [
     description: 'Solcast total forecast for tomorrow.',
   },
   {
+    field: 'actualHvacPowerKw',
+    label: 'Reverse-cycle AC power',
+    unit: 'kW',
+    resample: 'power',
+    knownEntities: ['sensor.air_conditioner_power'],
+    patterns: [/air.*condition.*power/, /reverse.*cycle.*power/, /ac_power$/],
+    required: false,
+    description: 'AC-only electrical power. Used as a perfect HVAC forecast proxy and not added again to whole-site house load.',
+  },
+  {
     field: 'predictedHeatingCoolingKwh',
     label: 'Predicted heating/cooling',
     unit: 'kWh',
@@ -192,7 +202,7 @@ export const FIELD_DEFS: FieldDef[] = [
     required: false,
     description: 'Optional EV battery level; reserves charging energy in the energy budget.',
   },
-];
+] as FieldDef[]).filter((definition) => definition.field !== 'batterySocPercent');
 
 export const FIELD_DEF_BY_FIELD: ReadonlyMap<StandardField, FieldDef> = new Map(
   FIELD_DEFS.map((d) => [d.field, d]),
