@@ -44,6 +44,10 @@ import {
   deleteUploadBatch,
   deleteSimulation as dbDeleteSimulation,
   deleteDataset as dbDeleteDataset,
+  exportDatabase,
+  importDatabase,
+  isBackupPayload,
+  backupToBlobParts,
 } from './db';
 import { buildInWorker, parseInWorker, simulateInWorker } from '../workers/workerClient';
 
@@ -133,6 +137,9 @@ interface AppState {
   removeSimulation(simulationId: string): Promise<void>;
   purgeOldRuns(): Promise<void>;
   getIntervals(simulationId: string): Promise<SimulatedInterval[] | null>;
+
+  exportBackup(): Promise<void>;
+  importBackup(file: File): Promise<void>;
 }
 
 async function refreshEntities(set: (partial: Partial<AppState>) => void): Promise<void> {
@@ -143,7 +150,9 @@ async function refreshEntities(set: (partial: Partial<AppState>) => void): Promi
     db.simulations.orderBy('runAt').reverse().toArray(),
   ]);
   const tariffs = rawTariffs.map(normalizeTariff);
-  const strategies = rawStrategies.map(normalizeStrategy);
+  // Archived strategies (using rule fields/actions removed by schema changes) are
+  // kept in storage for reference but never surfaced in the UI.
+  const strategies = rawStrategies.map(normalizeStrategy).filter((s) => !s.archived);
   tariffs.sort((a, b) => a.name.localeCompare(b.name));
   strategies.sort((a, b) => a.name.localeCompare(b.name));
   datasets.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -196,9 +205,19 @@ async function hydrateEntityBatches(): Promise<EntityBatchInfo[]> {
   return batches;
 }
 
+const TIMEZONE_STORAGE_KEY = 'hbs.timezone';
+
+function loadStoredTimezone(): string {
+  try {
+    return localStorage.getItem(TIMEZONE_STORAGE_KEY) || DEFAULT_TIMEZONE;
+  } catch {
+    return DEFAULT_TIMEZONE;
+  }
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
-  timezone: DEFAULT_TIMEZONE,
+  timezone: loadStoredTimezone(),
   error: null,
   upload: null,
   parsing: false,
@@ -232,6 +251,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTimezone(timezone) {
+    try {
+      localStorage.setItem(TIMEZONE_STORAGE_KEY, timezone);
+    } catch {
+      // localStorage unavailable (private browsing etc.) — the choice just won't survive a reload.
+    }
     set({ timezone });
   },
 
@@ -591,5 +615,45 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ intervalCache: { ...get().intervalCache, [simulationId]: intervals } });
     }
     return intervals;
+  },
+
+  async exportBackup() {
+    try {
+      const payload = await exportDatabase();
+      const blob = new Blob(backupToBlobParts(payload), { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `home-battery-simulator-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      set({ error: `Failed to export data: ${error instanceof Error ? error.message : error}` });
+    }
+  },
+
+  async importBackup(file) {
+    set({ error: null });
+    try {
+      const text = await file.text();
+      const parsed: unknown = JSON.parse(text);
+      if (!isBackupPayload(parsed)) {
+        throw new Error('This file does not look like a Home Battery Simulator backup.');
+      }
+      await importDatabase(parsed);
+      set({ entityBatchesLoaded: false, entityBatches: [] });
+      await refreshEntities(set);
+      await get().ensureEntityBatchesLoaded();
+      if (!get().activeDatasetRef) {
+        const datasets = get().datasets;
+        if (datasets.length > 0) {
+          await get().selectDataset({ id: datasets[0]!.id, version: datasets[0]!.version });
+        }
+      }
+    } catch (error) {
+      set({ error: `Failed to import data: ${error instanceof Error ? error.message : error}` });
+    }
   },
 }));

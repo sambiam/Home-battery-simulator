@@ -1,6 +1,5 @@
 /** First-run prompt: use the bundled sample dataset, or upload your own HA export(s). */
 import { useAppStore } from '../store/appStore';
-import { DEFAULT_DATASET_DATE_RANGE_TEXT } from '../data/defaultDataset';
 
 interface DataSourceChooserProps {
   onChooseUpload(): void;
@@ -27,10 +26,7 @@ export default function DataSourceChooser({ onChooseUpload }: DataSourceChooserP
           <span className="block font-medium text-blue-900">
             {loadingDefault ? 'Loading sample data…' : 'Use default data'}
           </span>
-          <span className="mt-1 block text-xs text-blue-800">
-            A real household's data, {DEFAULT_DATASET_DATE_RANGE_TEXT}. Addresses and other identifying
-            details have been removed.
-          </span>
+          <span className="mt-1 block text-xs text-blue-800">Use sample data</span>
         </button>
         <button
           onClick={onChooseUpload}

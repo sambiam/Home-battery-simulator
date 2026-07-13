@@ -170,6 +170,114 @@ export async function deleteDataset(ref: VersionRef): Promise<void> {
   });
 }
 
+/**
+ * Full local-database snapshot for cross-device portability: every tariff,
+ * strategy and dataset version, every simulation run (with its intervals),
+ * and every persisted upload batch.
+ */
+export interface BackupPayload {
+  schemaVersion: 1;
+  exportedAt: string;
+  datasets: DatasetMeta[];
+  datasetRows: DatasetRowsRecord[];
+  tariffs: Tariff[];
+  strategies: Strategy[];
+  simulations: SimulationResult[];
+  simulationIntervals: SimulationIntervalsRecord[];
+  uploadBatches: UploadBatchRecord[];
+}
+
+export async function exportDatabase(): Promise<BackupPayload> {
+  const [datasets, datasetRows, tariffs, strategies, simulations, simulationIntervals, uploadBatches] =
+    await Promise.all([
+      db.datasets.toArray(),
+      db.datasetRows.toArray(),
+      db.tariffs.toArray(),
+      db.strategies.toArray(),
+      db.simulations.toArray(),
+      db.simulationIntervals.toArray(),
+      db.uploadBatches.toArray(),
+    ]);
+  return {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    datasets,
+    datasetRows,
+    tariffs,
+    strategies,
+    simulations,
+    simulationIntervals,
+    uploadBatches,
+  };
+}
+
+/**
+ * Serialise a backup as an array of small JSON fragments rather than calling
+ * `JSON.stringify` on the whole payload at once — a large local database
+ * (long dataset histories, many simulation-interval runs) can otherwise
+ * exceed the JS engine's max string length ("Invalid string length") when
+ * everything is concatenated into a single string. `Blob` accepts an array
+ * of parts and assembles the file without ever holding it all as one string.
+ */
+export function backupToBlobParts(payload: BackupPayload): BlobPart[] {
+  const parts: BlobPart[] = [`{"schemaVersion":1,"exportedAt":${JSON.stringify(payload.exportedAt)}`];
+  const arrayField = (name: string, items: unknown[]) => {
+    parts.push(`,"${name}":[`);
+    items.forEach((item, i) => {
+      if (i > 0) parts.push(',');
+      parts.push(JSON.stringify(item));
+    });
+    parts.push(']');
+  };
+  arrayField('datasets', payload.datasets);
+  arrayField('datasetRows', payload.datasetRows);
+  arrayField('tariffs', payload.tariffs);
+  arrayField('strategies', payload.strategies);
+  arrayField('simulations', payload.simulations);
+  arrayField('simulationIntervals', payload.simulationIntervals);
+  arrayField('uploadBatches', payload.uploadBatches);
+  parts.push('}');
+  return parts;
+}
+
+/** Validate that a parsed JSON value looks like a backup produced by `exportDatabase`. */
+export function isBackupPayload(value: unknown): value is BackupPayload {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    v.schemaVersion === 1 &&
+    Array.isArray(v.datasets) &&
+    Array.isArray(v.datasetRows) &&
+    Array.isArray(v.tariffs) &&
+    Array.isArray(v.strategies) &&
+    Array.isArray(v.simulations) &&
+    Array.isArray(v.simulationIntervals) &&
+    Array.isArray(v.uploadBatches)
+  );
+}
+
+/**
+ * Merge a backup into the local database. Entities are upserted by their
+ * primary key, so importing onto a device that already has matching
+ * IDs/versions overwrites those rows; everything else is added alongside
+ * what's already there.
+ */
+export async function importDatabase(payload: BackupPayload): Promise<void> {
+  await db.transaction(
+    'rw',
+    [db.datasets, db.datasetRows, db.tariffs, db.strategies, db.simulations, db.simulationIntervals, db.uploadBatches],
+    async () => {
+      await db.datasets.bulkPut(payload.datasets);
+      await db.datasetRows.bulkPut(payload.datasetRows);
+      await db.tariffs.bulkPut(payload.tariffs);
+      await db.strategies.bulkPut(payload.strategies);
+      await db.simulations.bulkPut(payload.simulations);
+      await db.simulationIntervals.bulkPut(payload.simulationIntervals);
+      await db.uploadBatches.bulkPut(payload.uploadBatches);
+    },
+  );
+}
+
 export async function saveUploadBatch(record: UploadBatchRecord): Promise<void> {
   await db.uploadBatches.put(record);
 }

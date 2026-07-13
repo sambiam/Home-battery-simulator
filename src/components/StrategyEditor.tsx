@@ -3,15 +3,15 @@
  * constants, tariff selection, and the rule list.
  */
 import { useEffect, useState } from 'react';
-import type { RuleActionType, Strategy } from '../domain/schema';
+import { DEFAULT_CONSTANTS, type RuleActionType, type Strategy } from '../domain/schema';
 import { createVersionMeta } from '../domain/versioning';
 import { newId } from '../domain/units';
 import { useAppStore } from '../store/appStore';
 import Tabs from './Tabs';
 import RuleBuilder from './RuleBuilder';
+import GlossaryModal from './GlossaryModal';
 import { moveRuleToPriority, normalizeRulePriorities, removeRuleAndNormalize } from '../domain/rulePriority';
 import { validateRules } from '../domain/automationValidation';
-import { describeRule } from '../domain/strategyEngine';
 const HOME_ACTIONS:RuleActionType[]=['import','export','general','offGrid'];
 
 function Num({
@@ -52,6 +52,7 @@ export default function StrategyEditor() {
   const [draft, setDraft] = useState<Strategy | null>(null);
   const [changeNotes, setChangeNotes] = useState('');
   const [showConstants, setShowConstants] = useState(false);
+  const [showGlossary, setShowGlossary] = useState(false);
 
   const active = strategies.find((s) => s.id === activeId) ?? strategies[0] ?? null;
 
@@ -79,56 +80,68 @@ export default function StrategyEditor() {
   if (!draft) {
     return (
       <div>
-        <p className="mb-3 text-sm text-stone-500">No strategies yet.</p>
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <p className="text-sm text-stone-500">No strategies yet.</p>
+          <button
+            onClick={() => setShowGlossary(true)}
+            className="shrink-0 rounded bg-stone-100 px-3 py-1.5 text-xs font-medium hover:bg-stone-200"
+          >
+            Definitions &amp; formulas
+          </button>
+        </div>
         <button onClick={addStrategy} className="rounded bg-blue-600 px-4 py-2 text-sm text-white">
           Create strategy
         </button>
+        {showGlossary && (
+          <GlossaryModal
+            onClose={() => setShowGlossary(false)}
+            constants={DEFAULT_CONSTANTS}
+            onConstantsChange={() => {}}
+          />
+        )}
       </div>
     );
   }
   const validatedRules = validateRules(draft.rules);
   const structuralErrors = validatedRules.flatMap(r=>r.validation?.reasons.map(reason=>`${r.name}: ${reason}`)??[]);
-  const readOnly = !!draft.archived;
 
   return (
     <div className="space-y-5">
-      <Tabs
-        tabs={strategies.map((s) => ({
-          id: s.id,
-          label: s.name,
-          badge: `v${s.version}${s.locked ? ' 🔒' : ''}${s.archived ? ' 🗄 archived' : ''}`,
-        }))}
-        activeId={active?.id ?? null}
-        onSelect={setActiveId}
-        onAdd={addStrategy}
-        addLabel="New strategy"
-      />
-
-      {readOnly && (
-        <p className="rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          This strategy was archived because it uses automation rules from before the rule format was
-          simplified (removed conditions or actions). It is kept read-only for reference — build a new
-          strategy using the current 4-action rule format to replace it.
-        </p>
-      )}
+      <div className="flex items-start justify-between gap-3">
+        <Tabs
+          tabs={strategies.map((s) => ({
+            id: s.id,
+            label: s.name,
+            badge: `v${s.version}${s.locked ? ' 🔒' : ''}`,
+          }))}
+          activeId={active?.id ?? null}
+          onSelect={setActiveId}
+          onAdd={addStrategy}
+          addLabel="New strategy"
+        />
+        <button
+          onClick={() => setShowGlossary(true)}
+          className="mb-1 shrink-0 rounded bg-stone-100 px-3 py-1.5 text-xs font-medium hover:bg-stone-200"
+        >
+          Definitions &amp; formulas
+        </button>
+      </div>
 
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-sm">
           <span className="mb-1 block text-stone-500">Strategy name</span>
           <input
             value={draft.name}
-            disabled={readOnly}
             onChange={(e) => patch({ name: e.target.value })}
-            className="w-64 rounded border border-stone-300 px-3 py-1.5 disabled:bg-stone-100"
+            className="w-64 rounded border border-stone-300 px-3 py-1.5"
           />
         </label>
         <label className="text-sm">
           <span className="mb-1 block text-stone-500">Tariff</span>
           <select
             value={draft.tariffId}
-            disabled={readOnly}
             onChange={(e) => patch({ tariffId: e.target.value, tariffVersion: null })}
-            className="rounded border border-stone-300 px-2 py-1.5 disabled:bg-stone-100"
+            className="rounded border border-stone-300 px-2 py-1.5"
           >
             {tariffs.map((t) => (
               <option key={t.id} value={t.id}>
@@ -141,9 +154,8 @@ export default function StrategyEditor() {
           <span className="mb-1 block text-stone-500">Mode</span>
           <select
             value={draft.mode}
-            disabled={readOnly}
             onChange={(e) => patch({ mode: e.target.value as Strategy['mode'] })}
-            className="rounded border border-stone-300 px-2 py-1.5 disabled:bg-stone-100"
+            className="rounded border border-stone-300 px-2 py-1.5"
           >
             <option value="simulated">Simulated battery + rules</option>
             <option value="recorded">Baseline (replay recorded flows)</option>
@@ -153,7 +165,6 @@ export default function StrategyEditor() {
           <input
             type="checkbox"
             checked={draft.combineCompatibleRules}
-            disabled={readOnly}
             onChange={(e) => patch({ combineCompatibleRules: e.target.checked })}
           />
           Combine compatible rules in one interval
@@ -247,36 +258,27 @@ export default function StrategyEditor() {
                     ],
                   })
                 }
-                disabled={readOnly}
-                className="rounded bg-stone-200 px-3 py-1 text-xs hover:bg-stone-300 disabled:opacity-40"
+                className="rounded bg-stone-200 px-3 py-1 text-xs hover:bg-stone-300"
               >
                 + Add rule
               </button>
             </div>
             <div className="space-y-3">
-              {readOnly
-                ? [...draft.rules]
-                    .sort((a, b) => a.priority - b.priority)
-                    .map((rule) => (
-                      <p key={rule.id} className="rounded-lg border border-stone-200 bg-stone-50 p-3 text-xs italic text-stone-600">
-                        {rule.name}: {describeRule(rule)}
-                      </p>
-                    ))
-                : [...draft.rules]
-                    .sort((a, b) => a.priority - b.priority)
-                    .map((rule) => (
-                      <RuleBuilder
-                        key={rule.id}
-                        rule={rule}
-                        allowedActions={HOME_ACTIONS}
-                        ruleCount={draft.rules.length}
-                        onPriorityChange={(priority) => patch({ rules: moveRuleToPriority(draft.rules, rule.id, priority) })}
-                        onChange={(updated) =>
-                          patch({ rules: draft.rules.map((r) => (r.id === updated.id ? updated : r)) })
-                        }
-                        onDelete={() => patch({ rules: removeRuleAndNormalize(draft.rules, rule.id) })}
-                      />
-                    ))}
+              {[...draft.rules]
+                .sort((a, b) => a.priority - b.priority)
+                .map((rule) => (
+                  <RuleBuilder
+                    key={rule.id}
+                    rule={rule}
+                    allowedActions={HOME_ACTIONS}
+                    ruleCount={draft.rules.length}
+                    onPriorityChange={(priority) => patch({ rules: moveRuleToPriority(draft.rules, rule.id, priority) })}
+                    onChange={(updated) =>
+                      patch({ rules: draft.rules.map((r) => (r.id === updated.id ? updated : r)) })
+                    }
+                    onDelete={() => patch({ rules: removeRuleAndNormalize(draft.rules, rule.id) })}
+                  />
+                ))}
               {draft.rules.length === 0 && (
                 <p className="text-xs text-stone-500">
                   No rules — the battery will simply self-consume (charge from excess solar, discharge to
@@ -300,13 +302,21 @@ export default function StrategyEditor() {
           />
         </label>
         <button
-          disabled={structuralErrors.length>0||readOnly}
+          disabled={structuralErrors.length>0}
           onClick={() => void saveStrategy({ ...draft, rules: normalizeRulePriorities(validatedRules) }, changeNotes || undefined)}
           className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-40"
         >
           {draft.locked ? 'Save as new version' : 'Save'}
         </button>
       </div>
+
+      {showGlossary && (
+        <GlossaryModal
+          onClose={() => setShowGlossary(false)}
+          constants={draft.constants}
+          onConstantsChange={(p) => patch({ constants: { ...draft.constants, ...p } })}
+        />
+      )}
     </div>
   );
 }

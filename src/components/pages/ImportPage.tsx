@@ -3,6 +3,7 @@ import FileUpload from '../FileUpload';
 import EntityMapper from '../EntityMapper';
 import DataSourceChooser from '../DataSourceChooser';
 import WarningList from '../WarningList';
+import BackupControls from '../BackupControls';
 import { useAppStore } from '../../store/appStore';
 import { versionKey } from '../../domain/schema';
 
@@ -34,6 +35,9 @@ export default function ImportPage() {
 
   return (
     <div className="space-y-8">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <BackupControls />
+      </div>
       {showChooser && <DataSourceChooser onChooseUpload={() => setWantsManualUpload(true)} />}
       {showFileUpload && (
         <div className="space-y-2">

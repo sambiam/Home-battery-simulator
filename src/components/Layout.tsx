@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useAppStore } from '../store/appStore';
 import Tabs from './Tabs';
+import TimezonePicker from './TimezonePicker';
 
 export type PageId = 'import' | 'tariffs' | 'strategies' | 'ev' | 'results' | 'compare';
 
@@ -23,6 +24,8 @@ export default function Layout({ page, onNavigate, children }: LayoutProps) {
   const error = useAppStore((s) => s.error);
   const setError = useAppStore((s) => s.setError);
   const timezone = useAppStore((s) => s.timezone);
+  const setTimezone = useAppStore((s) => s.setTimezone);
+  const [showTimezonePicker, setShowTimezonePicker] = useState(false);
   const datasets = useAppStore((s) => s.datasets);
   const activeRef = useAppStore((s) => s.activeDatasetRef);
   const activeDataset = datasets.find(
@@ -40,7 +43,15 @@ export default function Layout({ page, onNavigate, children }: LayoutProps) {
           </p>
         </div>
         <div className="text-right text-xs text-stone-500">
-          <div>Timezone: {timezone}</div>
+          <div className="flex items-center justify-end gap-1.5">
+            <span>Timezone: {timezone}</span>
+            <button
+              onClick={() => setShowTimezonePicker(true)}
+              className="rounded bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600 hover:bg-stone-200"
+            >
+              Change
+            </button>
+          </div>
           <div>
             {activeDataset
               ? `Dataset: ${activeDataset.name} v${activeDataset.version} (${activeDataset.firstDate} → ${activeDataset.lastDate})`
@@ -48,6 +59,14 @@ export default function Layout({ page, onNavigate, children }: LayoutProps) {
           </div>
         </div>
       </header>
+
+      {showTimezonePicker && (
+        <TimezonePicker
+          current={timezone}
+          onClose={() => setShowTimezonePicker(false)}
+          onSelect={(tz) => setTimezone(tz)}
+        />
+      )}
 
       {error && (
         <div className="mb-4 flex items-start justify-between rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">

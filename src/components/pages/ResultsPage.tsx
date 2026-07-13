@@ -7,6 +7,7 @@ import SimulationTimeline from '../SimulationTimeline';
 import type { SimulatedInterval } from '../../domain/schema';
 import AutomationTrace from '../AutomationTrace';
 import { formatDisplayDateTime } from '../../domain/time';
+import BackupControls from '../BackupControls';
 
 export default function ResultsPage() {
   const strategies = useAppStore((s) => s.strategies);
@@ -55,6 +56,9 @@ export default function ResultsPage() {
 
   return (
     <div className="space-y-6">
+      <section className="flex flex-wrap items-center justify-end gap-2">
+        <BackupControls />
+      </section>
       <section className="flex flex-wrap items-center gap-2">
         {strategies.map((s) => (
           <button
